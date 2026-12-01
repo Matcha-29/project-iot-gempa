@@ -28,11 +28,12 @@
 
         {{-- ═══ Kartu 1: Ringkasan Lokasi (Full Width) ═══ --}}
         <div class="bg-white p-6 rounded-2xl border border-brand-border shadow-sm">
-            <div class="flex flex-wrap items-center justify-between gap-4 mb-5">
+            <div class="flex flex-wrap items-center justify-between gap-4">
                 <div>
                     <span class="text-[10px] font-bold text-brand-muted uppercase tracking-wider">LOKASI MONITORING</span>
                     <h2 class="text-xl font-bold text-brand-text mt-0.5">{{ $lokasiUtama->nama_lokasi ?? 'Lokasi Belum Diatur' }}</h2>
                     <p class="text-xs text-brand-muted mt-0.5">{{ $lokasiUtama->alamat ?? 'Alamat belum diisi' }}</p>
+                    <p class="text-xs font-medium text-brand-aman mt-1">Radius Pantauan: {{ $lokasiUtama->radius_meter ?? 250 }} m</p>
                 </div>
 
                 <div class="flex items-center gap-3">
@@ -56,27 +57,6 @@
                             <span>Ubah Data Lokasi</span>
                         </button>
                     @endif
-                </div>
-            </div>
-
-            {{-- 3 Kotak Statistik Sejajar --}}
-            <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                <div class="bg-[#F8F9F7] p-4 rounded-xl border border-brand-border/60">
-                    <span class="text-[10px] font-bold text-brand-muted uppercase tracking-wider">Warga terdaftar</span>
-                    <p class="text-2xl font-bold text-brand-text mt-1">{{ $wargaCount }}</p>
-                    <p class="text-[10px] text-brand-muted mt-0.5">Penerima notifikasi darurat gempa</p>
-                </div>
-                <div class="bg-[#F8F9F7] p-4 rounded-xl border border-brand-border/60">
-                    <span class="text-[10px] font-bold text-brand-muted uppercase tracking-wider">Node terpasang</span>
-                    <p class="text-2xl font-bold text-brand-text mt-1">2</p>
-                    <p class="text-[10px] text-brand-muted">ESP32 sensor getaran diagonal tetap</p>
-                </div>
-                <div class="bg-[#F8F9F7] p-4 rounded-xl border border-brand-border/60">
-                    <span class="text-[10px] font-bold text-brand-muted uppercase tracking-wider">Koordinat Acuan Lokasi</span>
-                    <p class="text-xs font-mono font-bold text-brand-text mt-2 truncate" title="{{ $lokasiUtama->latitude ?? '0' }}, {{ $lokasiUtama->longitude ?? '0' }}">
-                        {{ $lokasiUtama->latitude ? number_format((float)$lokasiUtama->latitude, 6) : '-' }}, {{ $lokasiUtama->longitude ? number_format((float)$lokasiUtama->longitude, 6) : '-' }}
-                    </p>
-                    <p class="text-[10px] text-brand-muted mt-0.5">Titik acuan pusat pemantauan</p>
                 </div>
             </div>
         </div>
@@ -116,8 +96,8 @@
                         <span>Node 1 · {{ $node1->kode_perangkat ?? 'ND-001' }}</span>
                     </div>
                     <div>
-                        <p class="text-[10px] font-mono font-medium text-blue-900 bg-white/95 backdrop-blur-xs px-2.5 py-0.5 rounded shadow-xs mt-1.5 border border-blue-200 inline-block">
-                            {{ ($node1 && $node1->latitude && $node1->longitude) ? number_format((float)$node1->latitude, 7) . ', ' . number_format((float)$node1->longitude, 7) : 'Koordinat belum diatur' }}
+                        <p class="text-[10px] font-semibold text-blue-900 bg-white/95 backdrop-blur-xs px-2.5 py-0.5 rounded shadow-xs mt-1.5 border border-blue-200 inline-block">
+                            {{ $node1->posisi_node ?? 'Node A Diagonal 1' }} · {{ ($node1 && $node1->is_online) ? 'Aktif' : 'Offline' }}
                         </p>
                     </div>
                 </div>
@@ -140,14 +120,14 @@
                         <span>Node 2 · {{ $node2->kode_perangkat ?? 'ND-002' }}</span>
                     </div>
                     <div>
-                        <p class="text-[10px] font-mono font-medium text-amber-900 bg-white/95 backdrop-blur-xs px-2.5 py-0.5 rounded shadow-xs mt-1.5 border border-amber-200 inline-block">
-                            {{ ($node2 && $node2->latitude && $node2->longitude) ? number_format((float)$node2->latitude, 7) . ', ' . number_format((float)$node2->longitude, 7) : 'Koordinat belum diatur' }}
+                        <p class="text-[10px] font-semibold text-amber-900 bg-white/95 backdrop-blur-xs px-2.5 py-0.5 rounded shadow-xs mt-1.5 border border-amber-200 inline-block">
+                            {{ $node2->posisi_node ?? 'Node B Diagonal 2' }} · {{ ($node2 && $node2->is_online) ? 'Aktif' : 'Offline' }}
                         </p>
                     </div>
                 </div>
             </div>
 
-            {{-- Ringkasan Titik Koordinat Berdampingan --}}
+            {{-- Ringkasan Penempatan Node Diagonal Berdampingan --}}
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
                 <div class="p-4 rounded-xl border border-blue-200 bg-blue-50/40">
                     <div class="flex items-center justify-between">
@@ -156,10 +136,8 @@
                             {{ ($node1 && $node1->is_online) ? 'Aktif' : 'Offline' }}
                         </span>
                     </div>
-                    <p class="text-xs font-mono font-bold text-brand-text mt-1.5">
-                        {{ ($node1 && $node1->latitude && $node1->longitude) ? number_format((float)$node1->latitude, 7) . ', ' . number_format((float)$node1->longitude, 7) : 'Koordinat belum diatur' }}
-                    </p>
-                    <p class="text-[10px] text-brand-muted mt-0.5">{{ $node1->posisi_node ?? 'Node A Diagonal 1' }}</p>
+                    <p class="text-sm font-bold text-brand-text mt-1.5">{{ $node1->posisi_node ?? 'Node A Diagonal 1' }}</p>
+                    <p class="text-[11px] text-brand-muted mt-0.5">Penempatan sensor getaran sudut barat laut / diagonal 1</p>
                 </div>
 
                 <div class="p-4 rounded-xl border border-amber-200 bg-amber-50/40">
@@ -169,10 +147,8 @@
                             {{ ($node2 && $node2->is_online) ? 'Aktif' : 'Offline' }}
                         </span>
                     </div>
-                    <p class="text-xs font-mono font-bold text-brand-text mt-1.5">
-                        {{ ($node2 && $node2->latitude && $node2->longitude) ? number_format((float)$node2->latitude, 7) . ', ' . number_format((float)$node2->longitude, 7) : 'Koordinat belum diatur' }}
-                    </p>
-                    <p class="text-[10px] text-brand-muted mt-0.5">{{ $node2->posisi_node ?? 'Node B Diagonal 2' }}</p>
+                    <p class="text-sm font-bold text-brand-text mt-1.5">{{ $node2->posisi_node ?? 'Node B Diagonal 2' }}</p>
+                    <p class="text-[11px] text-brand-muted mt-0.5">Penempatan sensor getaran sudut tenggara / diagonal 2</p>
                 </div>
             </div>
 
@@ -188,120 +164,100 @@
     </div>
 </main>
 
-{{-- ═══ POP-UP MODAL: UBAH DATA LOKASI & KOORDINAT ═══ --}}
+{{-- ═══ POP-UP MODAL: UBAH DATA LOKASI ═══ --}}
 @if($lokasiUtama)
-<div id="lokasiModal" onclick="closeModalOnBackdrop(event)" class="fixed inset-0 bg-black/60 backdrop-blur-xs z-50 hidden flex items-center justify-center p-4 overflow-y-auto">
-    <div class="bg-white rounded-2xl max-w-2xl w-full p-6 shadow-2xl border border-brand-border space-y-4 my-8" onclick="event.stopPropagation()">
+<div id="lokasiModal" onclick="closeModalOnBackdrop(event)" class="fixed inset-0 z-50 hidden flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs">
+    <div class="w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden rounded-2xl bg-white shadow-xl border border-brand-border" onclick="event.stopPropagation()">
 
         {{-- Header Modal --}}
-        <div class="flex items-center justify-between border-b border-brand-border pb-3.5">
+        <div class="shrink-0 border-b border-brand-border px-6 py-4 flex items-center justify-between">
             <div>
                 <h3 class="text-base font-bold text-brand-text">Ubah Data Lokasi</h3>
-                <p class="text-xs text-brand-muted mt-0.5">Dipakai untuk tampilan di dashboard dan aplikasi warga.</p>
+                <p class="text-xs text-brand-muted mt-0.5">Informasi lokasi pemantauan dan kontak darurat petugas untuk warga.</p>
             </div>
-            <button type="button" onclick="closeLokasiModal()" class="w-8 h-8 rounded-lg flex items-center justify-center text-gray-400 hover:text-brand-text hover:bg-gray-100 transition">
+            <button type="button" onclick="closeLokasiModal()" class="w-8 h-8 rounded-lg flex items-center justify-center text-gray-400 hover:text-brand-text hover:bg-gray-100 transition focus:outline-none">
                 <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>
             </button>
         </div>
 
-        {{-- Form Edit Lengkap --}}
-        <form action="{{ route('lokasi.update', $lokasiUtama->id_lokasi) }}" method="POST" class="space-y-4">
+        {{-- Form Edit Sederhana & Terfokus --}}
+        <form action="{{ route('lokasi.update', $lokasiUtama->id_lokasi) }}" method="POST" class="flex-1 flex flex-col min-h-0 overflow-hidden">
             @csrf
             @method('PUT')
 
-            {{-- Baris 1: Nama Lokasi & Nomor Petugas (Grid 2 Kolom) --}}
-            <div class="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-                <div>
-                    <label class="block text-xs font-semibold text-brand-text mb-1">Nama lokasi</label>
-                    <input type="text" name="nama_lokasi" value="{{ old('nama_lokasi', $lokasiUtama->nama_lokasi) }}" required
-                        placeholder="Contoh: Pos Monitoring Polije"
-                        class="w-full px-3 py-2 rounded-xl border border-brand-border text-xs text-brand-text focus:outline-none focus:ring-1 focus:ring-brand-aman">
+            {{-- Body Form Scrollable --}}
+            <div class="flex-1 overflow-y-auto px-6 py-4 space-y-4">
+                {{-- Baris 1: Nama Lokasi & Nomor Petugas (Grid 2 Kolom) --}}
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                    <div>
+                        <label class="block text-xs font-semibold text-brand-text mb-1">Nama lokasi <span class="text-red-500">*</span></label>
+                        <input type="text" name="nama_lokasi" value="{{ old('nama_lokasi', $lokasiUtama->nama_lokasi) }}" required
+                            placeholder="Contoh: Pos Monitoring Polije"
+                            class="w-full px-3 py-2 rounded-xl border border-brand-border text-xs text-brand-text focus:outline-none focus:ring-1 focus:ring-brand-aman">
+                    </div>
+                    <div>
+                        <label class="block text-xs font-semibold text-brand-text mb-1">Nomor telepon petugas</label>
+                        <input type="text" name="nomor_petugas" value="{{ old('nomor_petugas', $lokasiUtama->nomor_petugas) }}"
+                            placeholder="08xxxxxxxxxx"
+                            class="w-full px-3 py-2 rounded-xl border border-brand-border text-xs font-mono text-brand-text focus:outline-none focus:ring-1 focus:ring-brand-aman">
+                    </div>
                 </div>
+
+                {{-- Baris 2: Alamat Lengkap --}}
                 <div>
-                    <label class="block text-xs font-semibold text-brand-text mb-1">Nomor petugas untuk warga</label>
-                    <input type="text" name="nomor_petugas" value="{{ old('nomor_petugas', $lokasiUtama->nomor_petugas) }}"
-                        placeholder="08xxxxxxxxxx"
+                    <label class="block text-xs font-semibold text-brand-text mb-1">Alamat lengkap <span class="text-red-500">*</span></label>
+                    <textarea name="alamat" rows="2" required
+                        placeholder="Alamat atau gedung lokasi pemantauan"
+                        class="w-full px-3 py-2 rounded-xl border border-brand-border text-xs text-brand-text focus:outline-none focus:ring-1 focus:ring-brand-aman">{{ old('alamat', $lokasiUtama->alamat) }}</textarea>
+                </div>
+
+                {{-- Baris 3: Radius Wilayah (meter) --}}
+                <div>
+                    <label class="block text-xs font-semibold text-brand-text mb-1">Radius Wilayah (meter) <span class="text-red-500">*</span></label>
+                    <input type="number" name="radius_meter" min="50" max="5000" step="10" required
+                        value="{{ old('radius_meter', $lokasiUtama->radius_meter ?? 250) }}"
+                        placeholder="250"
                         class="w-full px-3 py-2 rounded-xl border border-brand-border text-xs font-mono text-brand-text focus:outline-none focus:ring-1 focus:ring-brand-aman">
-                </div>
-            </div>
-
-            {{-- Baris 2: Alamat --}}
-            <div>
-                <label class="block text-xs font-semibold text-brand-text mb-1">Alamat lengkap</label>
-                <textarea name="alamat" rows="2" required
-                    placeholder="Alamat atau gedung lokasi pemantauan"
-                    class="w-full px-3 py-2 rounded-xl border border-brand-border text-xs text-brand-text focus:outline-none focus:ring-1 focus:ring-brand-aman">{{ old('alamat', $lokasiUtama->alamat) }}</textarea>
-            </div>
-
-            {{-- Baris 3: Koordinat Lokasi Acuan Pusat --}}
-            <div class="p-3.5 rounded-xl border border-brand-border bg-gray-50/70 space-y-2">
-                <span class="text-xs font-bold text-brand-text">Koordinat Acuan Lokasi Utama</span>
-                <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
-                    <div>
-                        <label class="block text-[11px] text-brand-muted mb-1">Latitude Lokasi</label>
-                        <input type="number" step="any" name="latitude" value="{{ old('latitude', $lokasiUtama->latitude) }}" required
-                            placeholder="-8.1585000"
-                            class="w-full px-3 py-1.5 rounded-lg border border-brand-border text-xs font-mono bg-white text-brand-text focus:ring-1 focus:ring-brand-aman">
-                    </div>
-                    <div>
-                        <label class="block text-[11px] text-brand-muted mb-1">Longitude Lokasi</label>
-                        <input type="number" step="any" name="longitude" value="{{ old('longitude', $lokasiUtama->longitude) }}" required
-                            placeholder="113.7233000"
-                            class="w-full px-3 py-1.5 rounded-lg border border-brand-border text-xs font-mono bg-white text-brand-text focus:ring-1 focus:ring-brand-aman">
-                    </div>
-                </div>
-            </div>
-
-            {{-- Baris 4: Koordinat 2 Node Diagonal (Grid 2 Kolom) --}}
-            <div class="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-                {{-- Node 1 --}}
-                <div class="p-3.5 rounded-xl border border-blue-200 bg-blue-50/40 space-y-2">
-                    <div class="flex items-center justify-between">
-                        <span class="text-xs font-bold text-blue-800">Koordinat Node 1 (ND-001)</span>
-                        <span class="text-[9px] font-mono bg-blue-100 text-blue-800 px-1.5 py-0.5 rounded">Diagonal 1</span>
-                    </div>
-                    <div class="grid grid-cols-2 gap-2">
-                        <div>
-                            <label class="block text-[10px] text-brand-muted mb-0.5">Latitude</label>
-                            <input type="number" step="any" name="lat_node1" value="{{ old('lat_node1', $node1->latitude ?? '') }}"
-                                placeholder="-8.1584200"
-                                class="w-full px-2.5 py-1.5 rounded-lg border border-blue-200 text-xs font-mono bg-white text-brand-text focus:ring-1 focus:ring-blue-600">
-                        </div>
-                        <div>
-                            <label class="block text-[10px] text-brand-muted mb-0.5">Longitude</label>
-                            <input type="number" step="any" name="lng_node1" value="{{ old('lng_node1', $node1->longitude ?? '') }}"
-                                placeholder="113.7232100"
-                                class="w-full px-2.5 py-1.5 rounded-lg border border-blue-200 text-xs font-mono bg-white text-brand-text focus:ring-1 focus:ring-blue-600">
-                        </div>
-                    </div>
+                    <p class="text-[10px] text-brand-muted mt-1">Rentang 50 - 5000 meter (default 250 m). Ukuran lingkaran biru pada peta deteksi akan menyesuaikan nilai ini.</p>
                 </div>
 
-                {{-- Node 2 --}}
-                <div class="p-3.5 rounded-xl border border-amber-200 bg-amber-50/40 space-y-2">
-                    <div class="flex items-center justify-between">
-                        <span class="text-xs font-bold text-amber-800">Koordinat Node 2 (ND-002)</span>
-                        <span class="text-[9px] font-mono bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded">Diagonal 2</span>
-                    </div>
-                    <div class="grid grid-cols-2 gap-2">
-                        <div>
-                            <label class="block text-[10px] text-brand-muted mb-0.5">Latitude</label>
-                            <input type="number" step="any" name="lat_node2" value="{{ old('lat_node2', $node2->latitude ?? '') }}"
-                                placeholder="-8.1585800"
-                                class="w-full px-2.5 py-1.5 rounded-lg border border-amber-200 text-xs font-mono bg-white text-brand-text focus:ring-1 focus:ring-amber-600">
+                {{-- Pengaturan Koordinat GPS Lanjutan (Opsional / Tersembunyi Default) --}}
+                <details class="group text-xs text-brand-muted pt-1">
+                    <summary class="cursor-pointer list-none border border-slate-200 rounded-xl px-4 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-50 focus:outline-none flex items-center justify-between gap-2 select-none transition">
+                        <span class="flex items-center gap-2">
+                            <svg class="w-4 h-4 text-slate-500 transition-transform duration-200 group-open:rotate-180" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"/></svg>
+                            <span>Pengaturan Koordinat GPS (Opsional)</span>
+                        </span>
+                    </summary>
+                    <div class="mt-3 space-y-3 pt-1">
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                            <div class="p-3 rounded-xl border border-blue-200 bg-blue-50/30 space-y-1.5">
+                                <span class="text-[11px] font-bold text-blue-800">Koordinat Node 1 (ND-001)</span>
+                                <div class="grid grid-cols-2 gap-2">
+                                    <input type="number" step="any" name="lat_node1" value="{{ old('lat_node1', $node1->latitude ?? '') }}"
+                                        placeholder="Latitude" class="w-full px-2 py-1.5 rounded border border-blue-200 text-xs font-mono bg-white focus:outline-none focus:ring-1 focus:ring-blue-400">
+                                    <input type="number" step="any" name="lng_node1" value="{{ old('lng_node1', $node1->longitude ?? '') }}"
+                                        placeholder="Longitude" class="w-full px-2 py-1.5 rounded border border-blue-200 text-xs font-mono bg-white focus:outline-none focus:ring-1 focus:ring-blue-400">
+                                </div>
+                            </div>
+
+                            <div class="p-3 rounded-xl border border-amber-200 bg-amber-50/30 space-y-1.5">
+                                <span class="text-[11px] font-bold text-amber-800">Koordinat Node 2 (ND-002)</span>
+                                <div class="grid grid-cols-2 gap-2">
+                                    <input type="number" step="any" name="lat_node2" value="{{ old('lat_node2', $node2->latitude ?? '') }}"
+                                        placeholder="Latitude" class="w-full px-2 py-1.5 rounded border border-amber-200 text-xs font-mono bg-white focus:outline-none focus:ring-1 focus:ring-amber-400">
+                                    <input type="number" step="any" name="lng_node2" value="{{ old('lng_node2', $node2->longitude ?? '') }}"
+                                        placeholder="Longitude" class="w-full px-2 py-1.5 rounded border border-amber-200 text-xs font-mono bg-white focus:outline-none focus:ring-1 focus:ring-amber-400">
+                                </div>
+                            </div>
                         </div>
-                        <div>
-                            <label class="block text-[10px] text-brand-muted mb-0.5">Longitude</label>
-                            <input type="number" step="any" name="lng_node2" value="{{ old('lng_node2', $node2->longitude ?? '') }}"
-                                placeholder="113.7233900"
-                                class="w-full px-2.5 py-1.5 rounded-lg border border-amber-200 text-xs font-mono bg-white text-brand-text focus:ring-1 focus:ring-amber-600">
-                        </div>
                     </div>
-                </div>
+                </details>
             </div>
 
-            {{-- Footer Tombol Modal --}}
-            <div class="flex items-center justify-end gap-3 pt-3 border-t border-brand-border">
-                <button type="button" onclick="closeLokasiModal()" class="px-4 py-2 rounded-xl border border-brand-border text-xs font-semibold text-brand-muted hover:bg-gray-100 transition">
+            {{-- Footer Tombol Modal (Sticky) --}}
+            <div class="shrink-0 border-t border-brand-border bg-slate-50 px-6 py-4 flex items-center justify-end gap-3">
+                <button type="button" onclick="closeLokasiModal()" class="px-4 py-2 rounded-xl border border-brand-border bg-white text-xs font-semibold text-brand-muted hover:bg-gray-100 transition">
                     Batal
                 </button>
                 <button type="submit" class="px-5 py-2 rounded-xl bg-brand-aman hover:bg-emerald-800 text-white text-xs font-bold transition shadow-sm flex items-center gap-1.5">

@@ -44,6 +44,7 @@ class TelemetriController extends Controller
                     ->pluck('kategori_level')->map(fn ($c) => strtolower($c ?? 'normal'));
                 if ($cats->contains('bahaya')) $highestCategory = 'bahaya';
                 elseif ($cats->contains('waspada')) $highestCategory = 'waspada';
+                elseif ($cats->contains('gangguan')) $highestCategory = 'gangguan';
             }
 
             $summaries[] = [

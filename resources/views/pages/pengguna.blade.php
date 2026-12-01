@@ -6,9 +6,14 @@
             <h1 class="text-2xl font-bold leading-tight text-brand-text">Pengguna</h1>
             <p class="mt-1 text-xs text-brand-muted">Akun warga dibuat dan dikelola petugas RT 01</p>
         </div>
-        <button id="tambahWargaButton" type="button" class="inline-flex items-center justify-center rounded-xl bg-brand-text px-4 py-2.5 text-xs font-semibold text-white shadow-sm transition hover:bg-black">
-            + Tambah Warga
-        </button>
+        <div class="flex flex-wrap items-center gap-2">
+            <button id="tambahPetugasButton" type="button" class="inline-flex items-center justify-center rounded-xl border border-brand-border bg-white px-4 py-2.5 text-xs font-semibold text-brand-text shadow-sm transition hover:bg-[#FAFBF9]">
+                + Tambah Petugas
+            </button>
+            <button id="tambahWargaButton" type="button" class="inline-flex items-center justify-center rounded-xl bg-brand-text px-4 py-2.5 text-xs font-semibold text-white shadow-sm transition hover:bg-black">
+                + Tambah Warga
+            </button>
+        </div>
     </header>
 
     <main class="flex-1 space-y-5 p-5 sm:p-8">
@@ -104,7 +109,11 @@
                             <tr class="hover:bg-[#FAFBF9] transition">
                                 <td class="px-3 py-3">
                                     <div class="font-semibold text-brand-text">{{ $item->nama }}</div>
-                                    @if ($item->catatan_khusus || $item->status_akun === 'belum_aktivasi')
+                                    @if ($item->peran === 'petugas')
+                                        <div class="mt-0.5 max-w-xs truncate text-[10px] text-brand-muted">
+                                            {{ $item->email ?: '-' }} · Peran: Petugas
+                                        </div>
+                                    @elseif ($item->catatan_khusus || $item->status_akun === 'belum_aktivasi')
                                         <div class="mt-0.5 max-w-xs truncate text-[10px] text-brand-muted">
                                             {{ $item->catatan_khusus ?: 'Akun baru dibuat' }}
                                         </div>
@@ -166,7 +175,7 @@
     </main>
 
     {{-- ===== MODAL TAMBAH WARGA ===== --}}
-    <div id="modalTambahWarga" class="fixed inset-0 z-50 flex items-center justify-center p-4 transition-opacity duration-200 {{ $errors->any() ? '' : 'hidden' }}">
+    <div id="modalTambahWarga" class="fixed inset-0 z-50 flex items-center justify-center p-4 transition-opacity duration-200 {{ ($errors->any() && old('form_type') !== 'petugas') ? '' : 'hidden' }}">
         {{-- Backdrop --}}
         <div id="modalBackdrop" class="absolute inset-0 bg-black/50 backdrop-blur-sm"></div>
 
@@ -183,7 +192,7 @@
             </div>
 
             {{-- Error Summary --}}
-            @if ($errors->any())
+            @if ($errors->any() && old('form_type') !== 'petugas')
                 <div class="mt-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-700">
                     <p class="font-semibold">Terdapat kesalahan pada form:</p>
                     <ul class="mt-1 list-inside list-disc space-y-0.5">
@@ -247,6 +256,71 @@
         </div>
     </div>
 
+    {{-- ===== MODAL TAMBAH PETUGAS ===== --}}
+    <div id="modalTambahPetugas" class="fixed inset-0 z-50 flex items-center justify-center p-4 transition-opacity duration-200 {{ ($errors->any() && old('form_type') === 'petugas') ? '' : 'hidden' }}">
+        <div id="modalPetugasBackdrop" class="absolute inset-0 bg-black/50 backdrop-blur-sm"></div>
+        <div class="relative z-10 w-full max-w-lg rounded-2xl border border-brand-border bg-white p-6 shadow-xl sm:p-8">
+            <div class="flex items-center justify-between">
+                <h2 class="text-base font-bold text-brand-text">Tambah Petugas Baru</h2>
+                <button id="tutupPetugasModalButton" type="button" class="rounded-lg p-1.5 text-brand-muted transition hover:bg-[#F3F5F1] hover:text-brand-text">
+                    <svg class="h-5 w-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/>
+                    </svg>
+                </button>
+            </div>
+
+            @if ($errors->any() && old('form_type') === 'petugas')
+                <div class="mt-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-700">
+                    <p class="font-semibold">Terdapat kesalahan pada form petugas:</p>
+                    <ul class="mt-1 list-inside list-disc space-y-0.5">
+                        @foreach ($errors->all() as $error)
+                            <li>{{ $error }}</li>
+                        @endforeach
+                    </ul>
+                </div>
+            @endif
+
+            <form method="POST" action="{{ route('pengguna.petugas.store') }}" class="mt-5 space-y-4">
+                @csrf
+                <input type="hidden" name="form_type" value="petugas">
+                <div>
+                    <label for="petugas_nama" class="mb-1 block text-[11px] font-semibold text-brand-text">Nama lengkap</label>
+                    <input id="petugas_nama" name="nama" type="text" value="{{ old('form_type') === 'petugas' ? old('nama') : '' }}" required maxlength="100" placeholder="Nama lengkap petugas"
+                        class="w-full rounded-lg border border-brand-border px-3 py-2.5 text-xs outline-none transition placeholder:text-brand-muted/70 focus:border-brand-aman focus:ring-2 focus:ring-brand-aman/15">
+                </div>
+
+                <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div>
+                        <label for="petugas_email" class="mb-1 block text-[11px] font-semibold text-brand-text">Email login</label>
+                        <input id="petugas_email" name="email" type="email" value="{{ old('form_type') === 'petugas' ? old('email') : '' }}" required maxlength="150" placeholder="petugas@rt01.id"
+                            class="w-full rounded-lg border border-brand-border px-3 py-2.5 text-xs outline-none transition placeholder:text-brand-muted/70 focus:border-brand-aman focus:ring-2 focus:ring-brand-aman/15">
+                    </div>
+                    <div>
+                        <label for="petugas_no_telepon" class="mb-1 block text-[11px] font-semibold text-brand-text">Nomor telepon</label>
+                        <input id="petugas_no_telepon" name="no_telepon" type="tel" value="{{ old('form_type') === 'petugas' ? old('no_telepon') : '' }}" required maxlength="20" placeholder="08xxxxxxxxxx"
+                            class="w-full rounded-lg border border-brand-border px-3 py-2.5 text-xs outline-none transition placeholder:text-brand-muted/70 focus:border-brand-aman focus:ring-2 focus:ring-brand-aman/15">
+                    </div>
+                </div>
+
+                <div>
+                    <label for="petugas_password" class="mb-1 block text-[11px] font-semibold text-brand-text">Kata sandi</label>
+                    <input id="petugas_password" name="password" type="password" required minlength="6" placeholder="Minimal 6 karakter"
+                        class="w-full rounded-lg border border-brand-border px-3 py-2.5 text-xs outline-none transition placeholder:text-brand-muted/70 focus:border-brand-aman focus:ring-2 focus:ring-brand-aman/15">
+                    <p class="mt-1 text-[10px] text-brand-muted">Digunakan petugas untuk masuk ke dashboard web menggunakan email atau nomor telepon.</p>
+                </div>
+
+                <div class="flex items-center gap-3 pt-1">
+                    <button type="button" id="batalPetugasModalButton" class="flex-1 rounded-lg border border-brand-border px-4 py-2.5 text-xs font-semibold text-brand-text transition hover:bg-[#F3F5F1]">
+                        Batal
+                    </button>
+                    <button type="submit" class="flex-1 rounded-lg bg-brand-aman px-4 py-2.5 text-xs font-bold text-white transition hover:bg-green-800">
+                        Simpan Petugas
+                    </button>
+                </div>
+            </form>
+        </div>
+    </div>
+
     <script>
         // === Modal Tambah Warga ===
         const modal      = document.getElementById('modalTambahWarga');
@@ -276,8 +350,39 @@
         });
 
         // Auto-buka modal jika ada error validasi
-        @if ($errors->any())
+        @if ($errors->any() && old('form_type') !== 'petugas')
             openModal();
+        @endif
+
+        // === Modal Tambah Petugas ===
+        const petugasModal     = document.getElementById('modalTambahPetugas');
+        const petugasBackdrop  = document.getElementById('modalPetugasBackdrop');
+        const openPetugasBtn   = document.getElementById('tambahPetugasButton');
+        const closePetugasBtn  = document.getElementById('tutupPetugasModalButton');
+        const cancelPetugasBtn = document.getElementById('batalPetugasModalButton');
+
+        function openPetugasModal() {
+            petugasModal.classList.remove('hidden');
+            document.body.style.overflow = 'hidden';
+            document.getElementById('petugas_nama').focus();
+        }
+
+        function closePetugasModal() {
+            petugasModal.classList.add('hidden');
+            document.body.style.overflow = '';
+        }
+
+        openPetugasBtn.addEventListener('click', openPetugasModal);
+        closePetugasBtn.addEventListener('click', closePetugasModal);
+        cancelPetugasBtn.addEventListener('click', closePetugasModal);
+        petugasBackdrop.addEventListener('click', closePetugasModal);
+
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape' && !petugasModal.classList.contains('hidden')) closePetugasModal();
+        });
+
+        @if ($errors->any() && old('form_type') === 'petugas')
+            openPetugasModal();
         @endif
 
         // === Salin Kode Aktivasi ===

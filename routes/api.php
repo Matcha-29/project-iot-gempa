@@ -10,6 +10,10 @@ use Illuminate\Support\Facades\Route;
 // Autentikasi Warga
 Route::post('/login', [AuthController::class, 'login'])->middleware('throttle:10,1');
 Route::post('/aktivasi', [AuthController::class, 'aktivasi'])->middleware('throttle:10,1');
+Route::post('/auth/aktivasi', [AuthController::class, 'aktivasi'])->middleware('throttle:10,1');
+Route::post('/warga/aktivasi', [AuthController::class, 'aktivasi'])->middleware('throttle:10,1');
+Route::post('/aktivasi-warga', [AuthController::class, 'aktivasi'])->middleware('throttle:10,1');
+Route::post('/activate', [AuthController::class, 'aktivasi'])->middleware('throttle:10,1');
 
 // Monitoring & Status Wilayah
 Route::get('/status-wilayah', [MonitoringController::class, 'statusWilayah']);

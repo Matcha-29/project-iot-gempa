@@ -6,14 +6,17 @@ use App\Models\Deteksi;
 use App\Models\LevelGetaran;
 use App\Models\LogAlarm;
 use App\Models\Lokasi;
+use App\Models\Pengguna;
 use App\Models\Perangkat;
+use App\Models\ResponsWarga;
 use App\Services\DeviceHeartbeat;
+use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
 class MonitoringController extends ApiController
 {
-    public function statusWilayah(): JsonResponse
+    public function statusWilayah(Request $request): JsonResponse
     {
         DeviceHeartbeat::expireStaleDevices();
 
@@ -57,69 +60,231 @@ class MonitoringController extends ApiController
         $node1Status = $node1Online ? 'online' : 'offline';
         $node2Status = $node2Online ? 'online' : 'offline';
 
-        $maxMagnitude = collect([$latestLog1?->nilai_magnitudo, $latestLog2?->nilai_magnitudo, $latestDetection?->magnitudo])
-            ->filter(fn ($v) => $v !== null && is_numeric($v))
-            ->max();
+        $situasiTerkendali = cache()->get('situasi_terkendali') ?? cache()->get('situasi_terkendali_pada');
+        $situasiTerkendaliPada = cache()->get('situasi_terkendali_pada')
+            ?? (is_array($situasiTerkendali) ? ($situasiTerkendali['waktu_selesai'] ?? null) : null);
+        $terkendaliCutoff = $situasiTerkendaliPada ? Carbon::parse($situasiTerkendaliPada) : null;
+        $freshCutoff = now()->subSeconds(15);
 
-        $maxG = collect([$latestLog1?->nilai_getaran_g, $latestLog2?->nilai_getaran_g, $latestDetection?->puncak_getaran_g])
-            ->filter(fn ($v) => $v !== null && is_numeric($v))
-            ->max();
+        $recentVibA = (bool) ($latestLog1?->status_sw420 ?? false)
+            && $latestLog1?->dibuat_pada !== null
+            && $latestLog1->dibuat_pada->gte($freshCutoff)
+            && ($terkendaliCutoff === null || $latestLog1->dibuat_pada->gt($terkendaliCutoff));
 
-        $recentVibA = (bool) ($latestLog1?->status_sw420 ?? false);
-        $recentVibB = (bool) ($latestLog2?->status_sw420 ?? false);
+        $recentVibB = (bool) ($latestLog2?->status_sw420 ?? false)
+            && $latestLog2?->dibuat_pada !== null
+            && $latestLog2->dibuat_pada->gte($freshCutoff)
+            && ($terkendaliCutoff === null || $latestLog2->dibuat_pada->gt($terkendaliCutoff));
 
-        $latestAlarm = LogAlarm::query()
-            ->whereIn('status_alarm', ['aktif', 'menyala'])
+        // 1. Cek bahaya nyata: hanya kejadian gempa konsensus yang BELUM ditutup/diselesaikan admin (berakhir_pada IS NULL)
+        // Jangan pernah menandai kejadian lama yang sudah ditutup atau kejadian gangguan_lokal (1 node) sebagai darurat aktif.
+        $activeEarthquake = Deteksi::query()
+            ->where('jenis', 'gempa')
+            ->where('status_konsensus', true)
+            ->whereNull('berakhir_pada')
+            ->latest('id_deteksi')
+            ->first();
+
+        $latestAlarmMenyala = LogAlarm::query()
+            ->where('status_alarm', 'menyala')
+            ->where(function ($query) use ($terkendaliCutoff): void {
+                $query->whereHas('deteksi', function ($deteksiQuery): void {
+                    $deteksiQuery->where('jenis', 'gempa')
+                        ->where('status_konsensus', true)
+                        ->whereNull('berakhir_pada');
+                })->orWhere(function ($q) use ($terkendaliCutoff): void {
+                    $q->whereNull('id_deteksi');
+                    if ($terkendaliCutoff !== null) {
+                        $q->where('waktu_alarm', '>', $terkendaliCutoff);
+                    }
+                });
+            })
             ->latest('id_log')
             ->first();
 
-        $alarmAktif = ($latestAlarm !== null) || (bool) ($latestDetection?->status_alarm);
+        $isLiveConsensus = ($recentVibA && $recentVibB);
 
-        // Uji coba sirine
-        $ujiCobaAktif = (bool) cache()->get('uji_sirine_aktif', false)
-            || LogAlarm::query()->where('status_alarm', 'uji_coba')->whereNull('waktu_selesai')->where('created_at', '>=', now()->subSeconds(60))->exists();
-        $waktuMulaiUji = cache()->get('uji_sirine_mulai') ?? now()->toIso8601String();
+        $isBahaya = ($activeEarthquake !== null)
+            || ($latestAlarmMenyala !== null)
+            || $isLiveConsensus;
 
-        // Situasi terkendali (pasca-gempa)
-        $situasiTerkendali = cache()->get('situasi_terkendali');
+        $maxMagnitude = collect([
+            $latestLog1?->nilai_magnitudo,
+            $latestLog2?->nilai_magnitudo,
+            $activeEarthquake?->magnitudo,
+        ])->filter(fn ($v) => $v !== null && is_numeric($v))->max();
+
+        $maxG = collect([
+            $latestLog1?->nilai_getaran_g,
+            $latestLog2?->nilai_getaran_g,
+            $activeEarthquake?->puncak_getaran_g,
+        ])->filter(fn ($v) => $v !== null && is_numeric($v))->max();
+
+        // 2. Cek mode uji coba sirine (60 detik)
+        $ujiCobaCache = cache()->get('uji_coba_aktif');
+        $ujiSirineAktif = (bool) cache()->get('uji_sirine_aktif', false);
+        $waktuMulaiUji = cache()->get('uji_sirine_mulai');
+
+        $isUjiCoba = false;
+        $ujiEventId = null;
+
+        if ($situasiTerkendali === null && ! $isBahaya) {
+            if ($waktuMulaiUji && abs(now()->diffInSeconds(Carbon::parse($waktuMulaiUji))) >= 60) {
+                cache()->forget('uji_coba_aktif');
+                cache()->forget('uji_sirine_aktif');
+                cache()->forget('uji_sirine_mulai');
+                cache()->forget('perintah_buzzer');
+                cache()->forget('uji_sirine_deteksi_id');
+
+                LogAlarm::where('status_alarm', 'uji_coba')
+                    ->where('waktu_alarm', '<', now()->subSeconds(60))
+                    ->update(['status_alarm' => 'selesai']);
+
+                Deteksi::where('jenis', 'uji_coba')
+                    ->whereNull('berakhir_pada')
+                    ->where('waktu_node_a', '<', now()->subSeconds(60))
+                    ->update(['berakhir_pada' => now()]);
+
+                $isUjiCoba = false;
+            } elseif (is_array($ujiCobaCache) && ! empty($ujiCobaCache['aktif'])) {
+                $isUjiCoba = true;
+                $ujiEventId = $ujiCobaCache['event_id'] ?? ('uji-' . ($ujiCobaCache['deteksi_id'] ?? 'auto'));
+                $waktuMulaiUji = $ujiCobaCache['mulai_pada'] ?? $waktuMulaiUji;
+            } elseif ($ujiSirineAktif) {
+                $isUjiCoba = true;
+                $detId = cache()->get('uji_sirine_deteksi_id', 'manual');
+                $ujiEventId = 'uji-' . $detId;
+            } else {
+                // Cek apakah ada log alarm uji coba dalam 60 detik terakhir
+                $recentUjiLog = LogAlarm::where('status_alarm', 'uji_coba')
+                    ->where('waktu_alarm', '>=', now()->subSeconds(60))
+                    ->latest('id_log')
+                    ->first();
+                if ($recentUjiLog) {
+                    $isUjiCoba = true;
+                    $ujiEventId = 'uji-' . $recentUjiLog->id_deteksi . '-' . $recentUjiLog->id_log;
+                    $waktuMulaiUji = $recentUjiLog->waktu_alarm?->toIso8601String() ?? now()->toIso8601String();
+                } else {
+                    // Jika sudah lewat 60 detik, otomatis tutup log uji coba dan deteksi uji coba
+                    LogAlarm::where('status_alarm', 'uji_coba')
+                        ->where('waktu_alarm', '<', now()->subSeconds(60))
+                        ->update(['status_alarm' => 'selesai']);
+
+                    Deteksi::where('jenis', 'uji_coba')
+                        ->whereNull('berakhir_pada')
+                        ->where('waktu_node_a', '<', now()->subSeconds(60))
+                        ->update(['berakhir_pada' => now()]);
+                }
+            }
+        }
 
         // Heartbeat terakhir dari kedua node
         $terakhirDiperbarui = collect([$node1?->heartbeat_terakhir, $node2?->heartbeat_terakhir])
             ->filter()
             ->max()?->toIso8601String() ?? now()->toIso8601String();
 
-        // Konsensus 2 node terpenuhi atau alarm aktif -> "bahaya"
-        // 1 node saja mendeteksi getaran lokal -> "gangguan"
-        // Normal -> "aman"
-        $isConsensusActive = ($latestDetection && ($latestDetection->status_konsensus || $latestDetection->jenis === 'gempa') && $latestDetection->berakhir_pada === null)
-            || ($recentVibA && $recentVibB);
+        $activeGangguan = Deteksi::query()
+            ->whereIn('jenis', ['gangguan_lokal', 'gangguan'])
+            ->whereNull('berakhir_pada')
+            ->latest('id_deteksi')
+            ->first();
 
-        $isSingleNodeActive = ($latestDetection && ($latestDetection->jenis === 'gangguan_lokal' || $latestDetection->jenis === 'gangguan') && $latestDetection->berakhir_pada === null)
-            || ($recentVibA !== $recentVibB);
+        $isSingleNodeActive = ($activeGangguan !== null) || ($recentVibA !== $recentVibB);
 
-        if ($alarmAktif || $isConsensusActive) {
+        // 3. Tentukan status wilayah, flag darurat eksplisit, dan event_id / deteksi_id
+        $isEmergencyActive = (bool) $isBahaya;
+        $activeDeteksiId = null;
+
+        if ($isBahaya) {
             $statusWilayah = 'bahaya';
-        } elseif ($ujiCobaAktif) {
+            $statusDarurat = 'darurat';
+            $kategori = 'Bahaya';
+            $activeDeteksiId = $activeEarthquake?->id_deteksi ?? $latestAlarmMenyala?->id_deteksi;
+            $eventId = 'gempa-' . ($activeDeteksiId ?? now()->format('YmdHis'));
+        } elseif ($isUjiCoba) {
             $statusWilayah = 'uji_coba';
-        } elseif ($situasiTerkendali !== null) {
-            $statusWilayah = 'terkendali';
-        } elseif (!$node1Online && !$node2Online) {
+            $statusDarurat = 'uji_coba';
+            $kategori = 'Uji Coba';
+            $eventId = $ujiEventId ?? ('uji-' . now()->format('YmdHis'));
+        } elseif (! $node1Online && ! $node2Online) {
             $statusWilayah = 'offline';
+            $statusDarurat = 'offline';
+            $kategori = 'Offline';
+            $eventId = null;
         } elseif ($isSingleNodeActive) {
             $statusWilayah = 'gangguan';
+            $statusDarurat = 'gangguan';
+            $kategori = 'Gangguan Lokal';
+            $eventId = 'gangguan-' . ($activeGangguan?->id_deteksi ?? now()->format('YmdHis'));
         } else {
             $statusWilayah = 'aman';
+            $statusDarurat = 'aman';
+            $kategori = 'Aman';
+            $eventId = null;
         }
 
+        // 4. Ambil data lokasi terbaru, koordinat pusat, dan radius_meter
         $lokasi = $node1?->lokasi ?? $node2?->lokasi ?? Lokasi::first();
         $namaLokasi = $lokasi?->nama_lokasi ?? 'Pos Monitoring Polije';
+        $alamatLokasi = $lokasi?->alamat ?? '';
         $noTeleponPetugas = $lokasi?->nomor_petugas ?? '08123456789';
+        $radiusMeter = (int) ($lokasi?->radius_meter ?? 300);
+
+        $nodeALat = $node1?->latitude !== null ? (float) $node1->latitude : -8.157800;
+        $nodeALon = $node1?->longitude !== null ? (float) $node1->longitude : 113.722500;
+        $nodeBLat = $node2?->latitude !== null ? (float) $node2->latitude : -8.159200;
+        $nodeBLon = $node2?->longitude !== null ? (float) $node2->longitude : 113.724100;
+
+        $centerLat = ($lokasi?->latitude !== null && (float) $lokasi->latitude !== 0.0)
+            ? (float) $lokasi->latitude
+            : (($nodeALat + $nodeBLat) / 2);
+        $centerLon = ($lokasi?->longitude !== null && (float) $lokasi->longitude !== 0.0)
+            ? (float) $lokasi->longitude
+            : (($nodeALon + $nodeBLon) / 2);
+
+        // 5. Cek status respons warga saat ini khusus untuk deteksi_id yang aktif
+        $pengguna = $request->user('sanctum') ?? auth('sanctum')->user() ?? $request->user();
+        if (! $pengguna && $request->filled('id_pengguna')) {
+            $pengguna = Pengguna::find((int) $request->input('id_pengguna'));
+        }
+
+        $statusResponsWarga = 'belum_merespons';
+        if ($isEmergencyActive && $activeDeteksiId !== null && $pengguna) {
+            $existingResponse = ResponsWarga::query()
+                ->where('id_deteksi', $activeDeteksiId)
+                ->where('id_pengguna', $pengguna->getKey())
+                ->first();
+
+            if ($existingResponse) {
+                $respLower = strtolower(trim((string) $existingResponse->status));
+                if (str_contains($respLower, 'bantuan') || str_contains($respLower, 'darurat')) {
+                    $statusResponsWarga = 'butuh_bantuan';
+                } elseif ($respLower === 'aman') {
+                    $statusResponsWarga = 'aman';
+                }
+            }
+        }
 
         $responseData = [
+            'is_emergency_active' => $isEmergencyActive,
+            'status_darurat' => $statusDarurat,
             'status_wilayah' => $statusWilayah,
+            'deteksi_id' => $activeDeteksiId,
+            'event_id' => $eventId,
+            'status_respons_warga' => $statusResponsWarga,
             'status' => strtoupper(str_replace('_', ' ', $statusWilayah)),
+            'kategori' => $kategori,
+            'kategori_label' => $kategori,
             'nama_lokasi' => $namaLokasi,
+            'alamat_lokasi' => $alamatLokasi,
             'no_telepon_petugas' => $noTeleponPetugas,
+            'latitude' => $centerLat,
+            'longitude' => $centerLon,
+            'koordinat_pusat' => [
+                'latitude' => $centerLat,
+                'longitude' => $centerLon,
+            ],
+            'radius_meter' => $radiusMeter,
             'node1_status' => $node1Status,
             'node2_status' => $node2Status,
             'node_a' => $node1Status,
@@ -129,19 +294,40 @@ class MonitoringController extends ApiController
             'max_g' => (float) ($maxG ?? 0.0),
             'magnitudo' => (float) ($maxMagnitude ?? 0.0),
             'max_magnitude' => (float) ($maxMagnitude ?? 0.0),
-            'alarm_aktif' => (bool) $alarmAktif,
-            'uji_coba_aktif' => (bool) $ujiCobaAktif,
-            'waktu_mulai_uji' => $ujiCobaAktif ? $waktuMulaiUji : null,
+            'alarm_aktif' => (bool) ($isEmergencyActive && $latestAlarmMenyala !== null),
+            'uji_coba_aktif' => (bool) $isUjiCoba,
+            'waktu_mulai_uji' => $isUjiCoba ? $waktuMulaiUji : null,
             'terakhir_diperbarui' => $terakhirDiperbarui,
             'ringkasan_kejadian' => $situasiTerkendali,
-            'log_alarm' => $latestAlarm,
-            'deteksi_terakhir' => $latestDetection,
-            'lokasi' => $lokasi,
+            'log_alarm' => $isEmergencyActive ? $latestAlarmMenyala : ($isUjiCoba ? LogAlarm::where('status_alarm', 'uji_coba')->latest('id_log')->first() : null),
+            'deteksi_terakhir' => $isEmergencyActive ? ($activeEarthquake ?? $latestDetection) : $latestDetection,
+            'lokasi' => $lokasi ? [
+                ...$lokasi->toArray(),
+                'latitude' => $centerLat,
+                'longitude' => $centerLon,
+                'radius_meter' => $radiusMeter,
+            ] : [
+                'nama_lokasi' => $namaLokasi,
+                'alamat' => $alamatLokasi,
+                'latitude' => $centerLat,
+                'longitude' => $centerLon,
+                'radius_meter' => $radiusMeter,
+                'nomor_petugas' => $noTeleponPetugas,
+            ],
         ];
 
         return response()->json([
             'success' => true,
-            'message' => 'Status wilayah berhasil diambil.',
+            'message' => 'Status wilayah berhasil diambil: ' . $statusWilayah,
+            'is_emergency_active' => $isEmergencyActive,
+            'status_darurat' => $statusDarurat,
+            'status_wilayah' => $statusWilayah,
+            'deteksi_id' => $activeDeteksiId,
+            'event_id' => $eventId,
+            'status_respons_warga' => $statusResponsWarga,
+            'radius_meter' => $radiusMeter,
+            'status' => strtoupper(str_replace('_', ' ', $statusWilayah)),
+            'kategori' => $kategori,
             ...$responseData,
             'data' => $responseData,
         ], 200);

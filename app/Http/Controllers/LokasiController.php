@@ -59,8 +59,9 @@ class LokasiController extends Controller
         $validated = $request->validate([
             'nama_lokasi' => ['required', 'string', 'max:100'],
             'alamat' => ['required', 'string', 'max:255'],
-            'latitude' => ['required', 'numeric', 'between:-90,90'],
-            'longitude' => ['required', 'numeric', 'between:-180,180'],
+            'latitude' => ['nullable', 'numeric', 'between:-90,90'],
+            'longitude' => ['nullable', 'numeric', 'between:-180,180'],
+            'radius_meter' => ['required', 'integer', 'min:50', 'max:5000'],
             'nomor_petugas' => ['nullable', 'string', 'max:30'],
 
             'lat_node1' => ['nullable', 'numeric', 'between:-90,90'],
@@ -73,22 +74,39 @@ class LokasiController extends Controller
         $lokasi->update([
             'nama_lokasi' => $validated['nama_lokasi'],
             'alamat' => $validated['alamat'],
-            'latitude' => $validated['latitude'],
-            'longitude' => $validated['longitude'],
+            'latitude' => $validated['latitude'] ?? $lokasi->latitude ?? 0,
+            'longitude' => $validated['longitude'] ?? $lokasi->longitude ?? 0,
+            'radius_meter' => (int) $validated['radius_meter'],
             'nomor_petugas' => $validated['nomor_petugas'] ?? null,
         ]);
 
-        // Simpan koordinat Node 1 (ND-001)
-        Perangkat::where('kode_perangkat', 'ND-001')->update([
-            'latitude' => $validated['lat_node1'] ?? null,
-            'longitude' => $validated['lng_node1'] ?? null,
-        ]);
+        // Simpan koordinat Node 1 (ND-001) jika dikirimkan
+        if (array_key_exists('lat_node1', $validated) && $validated['lat_node1'] !== null) {
+            Perangkat::where('kode_perangkat', 'ND-001')->update([
+                'latitude' => $validated['lat_node1'],
+                'longitude' => $validated['lng_node1'] ?? null,
+            ]);
+        }
 
-        // Simpan koordinat Node 2 (ND-002)
-        Perangkat::where('kode_perangkat', 'ND-002')->update([
-            'latitude' => $validated['lat_node2'] ?? null,
-            'longitude' => $validated['lng_node2'] ?? null,
-        ]);
+        // Simpan koordinat Node 2 (ND-002) jika dikirimkan
+        if (array_key_exists('lat_node2', $validated) && $validated['lat_node2'] !== null) {
+            Perangkat::where('kode_perangkat', 'ND-002')->update([
+                'latitude' => $validated['lat_node2'],
+                'longitude' => $validated['lng_node2'] ?? null,
+            ]);
+        }
+
+        // Hitung otomatis titik tengah antara Node 1 & Node 2 jika koordinat pusat tidak dikirim dari form
+        if (! array_key_exists('latitude', $validated) || $validated['latitude'] === null) {
+            $n1 = Perangkat::where('kode_perangkat', 'ND-001')->first();
+            $n2 = Perangkat::where('kode_perangkat', 'ND-002')->first();
+            if ($n1?->latitude !== null && $n1?->longitude !== null && $n2?->latitude !== null && $n2?->longitude !== null) {
+                $lokasi->update([
+                    'latitude' => round(((float) $n1->latitude + (float) $n2->latitude) / 2, 7),
+                    'longitude' => round(((float) $n1->longitude + (float) $n2->longitude) / 2, 7),
+                ]);
+            }
+        }
 
         return redirect()->route('lokasi.index', ['id' => $lokasi->id_lokasi])
             ->with('success', 'Data lokasi dan koordinat node berhasil disimpan.');

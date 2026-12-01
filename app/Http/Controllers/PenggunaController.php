@@ -4,9 +4,11 @@ namespace App\Http\Controllers;
 
 use App\Models\Lokasi;
 use App\Models\Pengguna;
+use Carbon\Carbon;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Illuminate\View\View;
@@ -93,6 +95,34 @@ class PenggunaController extends Controller
         ]);
     }
 
+    public function storePetugas(Request $request): RedirectResponse
+    {
+        $this->authorizePetugas();
+
+        $data = $request->validate([
+            'nama' => ['required', 'string', 'max:100'],
+            'email' => ['required', 'email', 'max:150', Rule::unique('pengguna', 'email')],
+            'no_telepon' => ['required', 'string', 'max:20', Rule::unique('pengguna', 'no_telepon')],
+            'password' => ['required', 'string', 'min:6'],
+        ]);
+
+        $lokasi = $this->activeLocation();
+        abort_if(! $lokasi, 422, 'Belum ada lokasi yang dapat digunakan untuk membuat akun petugas.');
+
+        $petugas = Pengguna::create([
+            'id_lokasi' => $lokasi->getKey(),
+            'nama' => $data['nama'],
+            'email' => $data['email'],
+            'no_telepon' => $data['no_telepon'],
+            'peran' => 'petugas',
+            'kata_sandi' => Hash::make($data['password']),
+            'status_akun' => 'aktif',
+        ]);
+
+        return redirect()->route('pengguna.index', ['peran' => 'petugas'])
+            ->with('success', "Akun petugas {$petugas->nama} berhasil ditambahkan.");
+    }
+
     public function regenerateActivationCode(Pengguna $pengguna): RedirectResponse
     {
         $this->authorizePetugas();
@@ -127,12 +157,12 @@ class PenggunaController extends Controller
 
     private function createActivationCode(Pengguna $warga): string
     {
-        $kode = 'RT01-'.Str::upper(Str::random(4));
+        $kode = 'RT01-' . Str::upper(Str::random(4));
 
         $warga->forceFill([
             'status_akun' => 'belum_aktivasi',
             'kode_aktivasi' => $kode,
-            'kode_kedaluwarsa_pada' => now()->addHours(24),
+            'kode_kedaluwarsa_pada' => Carbon::now()->addHours(24),
         ])->save();
 
         return $kode;

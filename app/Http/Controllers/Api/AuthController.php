@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api;
 
 use App\Models\Pengguna;
+use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
@@ -70,72 +71,134 @@ class AuthController extends ApiController
 
     public function aktivasi(Request $request): JsonResponse
     {
-        $rules = [
-            'kode_aktivasi' => ['required', 'string', 'max:255'],
-            'password' => ['required_without:kata_sandi', 'nullable', 'string', 'min:6', 'max:255'],
-            'kata_sandi' => ['required_without:password', 'nullable', 'string', 'min:6', 'max:255'],
-            'no_telepon' => ['nullable', 'string', 'max:20'],
-            'device_name' => ['nullable', 'string', 'max:100'],
-            'fcm_token' => ['nullable', 'string', 'max:255'],
-        ];
+        // 1. Ekstrak parameter input dengan berbagai kemungkinan nama yang dikirim Flutter
+        $rawKode = (string) ($request->input('kode_aktivasi')
+            ?? $request->input('kode')
+            ?? $request->input('code')
+            ?? $request->input('activation_code')
+            ?? '');
 
-        // password_confirmation opsional: jika dikirim, validasi same:password
-        if ($request->has('password_confirmation')) {
-            $rules['password_confirmation'] = ['same:password'];
+        $rawPassword = (string) ($request->input('password')
+            ?? $request->input('kata_sandi')
+            ?? $request->input('password_baru')
+            ?? $request->input('new_password')
+            ?? '');
+
+        $rawPasswordConfirmation = $request->input('password_confirmation')
+            ?? $request->input('konfirmasi_password')
+            ?? $request->input('konfirmasi_kata_sandi')
+            ?? null;
+
+        $rawPhone = $request->input('no_telepon')
+            ?? $request->input('phone')
+            ?? $request->input('nomor_telepon')
+            ?? $request->input('telepon')
+            ?? null;
+
+        $deviceName = (string) ($request->input('device_name') ?? 'flutter-app');
+        $fcmToken = $request->input('fcm_token');
+
+        // Validasi input dasar
+        if (trim($rawKode) === '') {
+            return $this->failure('Kode aktivasi wajib diisi.', ['errors' => ['kode_aktivasi' => ['Kode aktivasi wajib diisi.']]], 422);
         }
 
-        $validator = Validator::make($request->all(), $rules);
-
-        if ($validator->fails()) {
-            return $this->failure($validator->errors()->first(), ['errors' => $validator->errors()], 422);
+        if (strlen($rawPassword) < 6) {
+            return $this->failure('Kata sandi wajib diisi minimal 6 karakter.', ['errors' => ['password' => ['Kata sandi wajib diisi minimal 6 karakter.']]], 422);
         }
 
-        $input = $validator->validated();
-        $kodeInput = strtoupper(trim((string) $input['kode_aktivasi']));
-        $password = $input['password'] ?? $input['kata_sandi'];
+        if ($rawPasswordConfirmation !== null && $rawPassword !== $rawPasswordConfirmation) {
+            return $this->failure('Konfirmasi kata sandi tidak cocok.', ['errors' => ['password_confirmation' => ['Konfirmasi kata sandi tidak cocok.']]], 422);
+        }
+
+        // 2. Normalisasi input kode aktivasi: hapus spasi dan ubah ke huruf kapital
+        $cleanInput = strtoupper(preg_replace('/\s+/', '', $rawKode));
+
+        // 3. Ambil seluruh pengguna yang memiliki kode aktivasi aktif
+        $candidates = Pengguna::query()
+            ->whereNotNull('kode_aktivasi')
+            ->where('kode_aktivasi', '!=', '')
+            ->get();
 
         $pengguna = null;
 
-        $candidates = Pengguna::query()
-            ->where('status_akun', 'belum_aktivasi')
-            ->whereNotNull('kode_aktivasi')
-            ->when(! empty($input['no_telepon'] ?? null), fn ($q) => $q->where('no_telepon', $input['no_telepon']))
-            ->get();
-
         foreach ($candidates as $candidate) {
             $stored = (string) $candidate->kode_aktivasi;
+            $cleanStored = strtoupper(preg_replace('/\s+/', '', $stored));
+            $matched = false;
 
-            if (str_starts_with($stored, '$2y$') || str_starts_with($stored, '$2a$') || str_starts_with($stored, '$2b$')) {
-                if (Hash::check($kodeInput, $stored)) {
-                    $pengguna = $candidate;
-                    break;
+            // Jika kode disimpan dalam format Hash (Bcrypt / Argon2)
+            if (str_starts_with($stored, '$2y$') || str_starts_with($stored, '$2a$') || str_starts_with($stored, '$2b$') || str_starts_with($stored, '$argon2')) {
+                if (Hash::check($rawKode, $stored) || Hash::check($cleanInput, $stored) || Hash::check(trim($rawKode), $stored)) {
+                    $matched = true;
                 }
             } else {
-                if (hash_equals(strtoupper(trim($stored)), $kodeInput)) {
-                    $pengguna = $candidate;
-                    break;
+                // Jika kode disimpan plain text (contoh: RT01-XXXX)
+                // a. Pencocokan langsung tanpa spasi & case-insensitive
+                if ($cleanStored === $cleanInput || hash_equals($cleanStored, $cleanInput)) {
+                    $matched = true;
                 }
+                // b. Jika pengguna memasukkan kode tanpa tanda strip (misal "RT01ABCD")
+                elseif (str_replace('-', '', $cleanStored) === str_replace('-', '', $cleanInput)) {
+                    $matched = true;
+                }
+                // c. Jika pengguna hanya memasukkan 4 karakter acak (misal "ABCD" untuk "RT01-ABCD")
+                elseif (!str_contains($cleanInput, '-') && str_contains($cleanStored, '-')) {
+                    $storedSuffix = substr($cleanStored, strpos($cleanStored, '-') + 1);
+                    if ($storedSuffix === $cleanInput) {
+                        $matched = true;
+                    }
+                }
+            }
+
+            if ($matched) {
+                // Jika nomor telepon dikirim, verifikasi kecocokan nomor
+                if (!empty($rawPhone) && !empty($candidate->no_telepon)) {
+                    $cleanInputPhone = preg_replace('/^(62|0)/', '', preg_replace('/[^0-9]/', '', (string) $rawPhone));
+                    $cleanStoredPhone = preg_replace('/^(62|0)/', '', preg_replace('/[^0-9]/', '', (string) $candidate->no_telepon));
+                    if ($cleanInputPhone !== '' && $cleanStoredPhone !== '' && $cleanInputPhone !== $cleanStoredPhone) {
+                        continue;
+                    }
+                }
+
+                $pengguna = $candidate;
+                break;
             }
         }
 
+        // 4. Jika tidak ada pengguna yang cocok
         if (! $pengguna) {
+            // Cek jika nomor telepon ini sebenarnya sudah aktif
+            if (!empty($rawPhone)) {
+                $alreadyActive = Pengguna::where('no_telepon', $rawPhone)->where('status_akun', 'aktif')->first();
+                if ($alreadyActive) {
+                    return $this->failure('Akun ini sudah aktif. Silakan langsung masuk menggunakan nomor telepon dan kata sandi Anda.', [], 422);
+                }
+            }
+
             return $this->failure('Kode aktivasi tidak valid atau akun sudah aktif.', [], 422);
         }
 
-        if ($pengguna->kode_kedaluwarsa_pada && $pengguna->kode_kedaluwarsa_pada->isPast()) {
-            return $this->failure('Kode aktivasi sudah kedaluwarsa. Silakan minta kode baru ke petugas.', [], 422);
+        // 5. Pengecekan masa berlaku kode aktivasi (24 jam)
+        if ($pengguna->kode_kedaluwarsa_pada) {
+            $expiry = Carbon::parse($pengguna->kode_kedaluwarsa_pada);
+            if (Carbon::now()->gt($expiry)) {
+                return $this->failure('Kode aktivasi sudah kedaluwarsa. Silakan minta kode baru ke petugas.', [], 422);
+            }
         }
 
+        // 6. Simpan kata sandi baru, aktifkan akun, dan hapus kode aktivasi
         $pengguna->forceFill([
-            'kata_sandi' => Hash::make($password),
+            'kata_sandi' => Hash::make($rawPassword),
             'status_akun' => 'aktif',
             'kode_aktivasi' => null,
             'kode_kedaluwarsa_pada' => null,
-            'terakhir_masuk_pada' => now(),
-            'fcm_token' => $input['fcm_token'] ?? $pengguna->fcm_token,
+            'terakhir_masuk_pada' => Carbon::now(),
+            'fcm_token' => $fcmToken ?? $pengguna->fcm_token,
         ])->save();
 
-        $token = $pengguna->createToken($input['device_name'] ?? 'flutter-app')->plainTextToken;
+        // 7. Terbitkan token Sanctum dan kembalikan data user lengkap
+        $token = $pengguna->createToken($deviceName)->plainTextToken;
         $userData = $pengguna->fresh()->load('lokasi');
 
         return response()->json([

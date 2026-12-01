@@ -30,9 +30,6 @@ Route::middleware(['auth'])->group(function () {
     Route::post('/dashboard/uji-sirine/stop', [DashboardController::class, 'stopUjiSirine'])->name('dashboard.uji-sirine.stop');
     Route::post('/dashboard/situasi-aman', [DashboardController::class, 'nyatakanSituasiAman'])->name('dashboard.situasi-aman');
 
-    Route::get('/perangkat', [PerangkatController::class, 'index'])->name('perangkat.index');
-    Route::get('/perangkat/data', [PerangkatController::class, 'latestData'])->name('perangkat.data');
-
     Route::get('/telemetri', [TelemetriController::class, 'index'])->name('telemetri.index');
     Route::get('/telemetri/data', [TelemetriController::class, 'latestData'])->name('telemetri.data');
 
@@ -50,6 +47,7 @@ Route::middleware(['auth'])->group(function () {
 
     Route::get('/pengguna', [PenggunaController::class, 'index'])->name('pengguna.index');
     Route::post('/pengguna', [PenggunaController::class, 'store'])->name('pengguna.store');
+    Route::post('/pengguna/petugas', [PenggunaController::class, 'storePetugas'])->name('pengguna.petugas.store');
     Route::post('/pengguna/{pengguna}/kode-aktivasi', [PenggunaController::class, 'regenerateActivationCode'])->name('pengguna.kode-aktivasi');
     Route::post('/pengguna/{pengguna}/aktifkan', [PenggunaController::class, 'activate'])->name('pengguna.aktifkan');
 });

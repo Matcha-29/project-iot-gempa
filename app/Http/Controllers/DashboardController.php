@@ -36,14 +36,20 @@ class DashboardController extends Controller
             $isOnline = $latest && $latest->dibuat_pada && $latest->dibuat_pada->gte($onlineThreshold);
 
             $heartbeatAge = $p->heartbeat_terakhir
-                ? $now->diffInSeconds($p->heartbeat_terakhir)
+                ? (int) abs($now->diffInSeconds($p->heartbeat_terakhir))
                 : null;
 
-            $sensors = $p->sensor->map(fn ($s) => [
-                'jenis' => $s->jenis_sensor,
-                'tipe' => $s->tipe_model,
-                'status' => $s->status,
-            ])->values()->toArray();
+            $sensors = $p->sensor->map(function ($s) use ($latest) {
+                // Tampilkan 'aktif' atau 'normal' apabila nilai sensor terbaca normal; tampilkan 'error' hanya jika pembacaan sensor benar-benar null atau gagal
+                $hasReading = $latest && $latest->nilai_getaran_g !== null;
+                $status = $hasReading ? 'aktif' : ($s->status ?? 'error');
+
+                return [
+                    'jenis' => $s->jenis_sensor,
+                    'tipe' => $s->tipe_model,
+                    'status' => $status,
+                ];
+            })->values()->toArray();
 
             $nodes[] = [
                 'code' => $p->kode_perangkat,
@@ -66,33 +72,63 @@ class DashboardController extends Controller
     private function deriveSystemStatus(): array
     {
         $now = Carbon::now();
-        $recentThreshold = $now->copy()->subSeconds(10);
 
-        // Check if any node is triggered in last 10s
+        // 1. Jika situasi baru saja dinyatakan terkendali/aman oleh petugas, dashboard web LANGSUNG tampil AMAN
+        if (cache()->has('situasi_terkendali') || cache()->has('situasi_terkendali_pada')) {
+            return ['label' => 'AMAN', 'key' => 'safe', 'class' => 'bg-brand-aman text-white'];
+        }
+
+        // 2. Mode uji coba sirine (60 detik)
+        $isUjiCoba = (bool) cache()->get('uji_coba_aktif') || (bool) cache()->get('uji_sirine_aktif');
+        if ($isUjiCoba) {
+            $waktuMulaiUji = cache()->get('uji_sirine_mulai');
+            if ($waktuMulaiUji && abs(now()->diffInSeconds(Carbon::parse($waktuMulaiUji))) >= 60) {
+                $deteksiId = cache()->get('uji_sirine_deteksi_id');
+                cache()->forget('uji_coba_aktif');
+                cache()->forget('uji_sirine_aktif');
+                cache()->forget('uji_sirine_mulai');
+                cache()->forget('perintah_buzzer');
+                cache()->forget('uji_sirine_deteksi_id');
+
+                if ($deteksiId) {
+                    Deteksi::whereKey($deteksiId)->whereNull('berakhir_pada')->update(['berakhir_pada' => now()]);
+                }
+                $expiredAlarms = LogAlarm::where('status_alarm', 'uji_coba')->get();
+                foreach ($expiredAlarms as $alarm) {
+                    $start = $alarm->waktu_alarm ?? $alarm->created_at ?? now()->subSeconds(60);
+                    $alarm->forceFill([
+                        'status_alarm' => 'selesai',
+                        'durasi_detik' => max(1, (int) abs(now()->diffInSeconds($start))),
+                    ])->save();
+                }
+
+                $isUjiCoba = false;
+            }
+        }
+        if ($isUjiCoba) {
+            return ['label' => 'UJI COBA', 'key' => 'test', 'class' => 'bg-blue-600 text-white'];
+        }
+
+        // 3. Alarm yang masih aktif menyala (gempa nyata, bukan uji coba)
+        $activeAlarms = LogAlarm::where('status_alarm', 'menyala')->count();
+
+        // 4. Deteksi gempa yang BELUM selesai/terkendali (berakhir_pada IS NULL dan jenis = gempa)
+        $latestDeteksi = Deteksi::where('jenis', 'gempa')
+            ->whereNull('berakhir_pada')
+            ->latest('waktu_node_a')
+            ->first();
+
+        // 5. Cek sensor getaran real-time 10 detik terakhir
+        $recentThreshold = $now->copy()->subSeconds(10);
         $recentTriggered = LevelGetaran::where('dibuat_pada', '>=', $recentThreshold)
             ->where(fn ($q) => $q
                 ->where('kategori_level', '!=', 'normal')
                 ->orWhere('status_sw420', true)
             )->exists();
 
-        // Check latest deteksi for active earthquake
-        $latestDeteksi = Deteksi::whereIn('jenis', ['gempa', 'gangguan_lokal'])
-            ->latest('waktu_node_a')->first();
-
-        $activeAlarms = LogAlarm::whereIn('status_alarm', ['menyala', 'aktif'])->count();
-        $isUjiCoba = (bool) cache()->get('uji_sirine_aktif');
-        $isTerkendali = cache()->has('situasi_terkendali');
-
+        // Status BAHAYA hanya jika alarm masih menyala ATAU ada gempa aktif yang belum ditutup
         if ($activeAlarms > 0 || ($latestDeteksi && $latestDeteksi->jenis === 'gempa' && $latestDeteksi->tingkat_keparahan === 'kuat' && $latestDeteksi->waktu_node_a?->gte($now->copy()->subMinutes(5)))) {
             return ['label' => 'BAHAYA', 'key' => 'danger', 'class' => 'bg-red-600 text-white'];
-        }
-
-        if ($isUjiCoba) {
-            return ['label' => 'UJI COBA', 'key' => 'test', 'class' => 'bg-blue-600 text-white'];
-        }
-
-        if ($isTerkendali) {
-            return ['label' => 'TERKENDALI', 'key' => 'controlled', 'class' => 'bg-emerald-700 text-white'];
         }
 
         if ($recentTriggered || ($latestDeteksi && $latestDeteksi->waktu_node_a?->gte($now->copy()->subMinutes(5)))) {
@@ -131,11 +167,19 @@ class DashboardController extends Controller
     {
         $logs = collect();
 
-        // Telemetri entries (non-normal or recent)
+        // Telemetri entries (non-normal pada tab Semua agar tidak banjir log rutin ND-001/ND-002, atau semua saat filter=telemetri)
         if (!$filter || $filter === 'telemetri') {
-            $telemetriLogs = LevelGetaran::with('perangkat')
-                ->latest('dibuat_pada')->latest('id_level')
-                ->limit($limit)->get();
+            $telemetriQuery = LevelGetaran::with('perangkat')
+                ->latest('dibuat_pada')->latest('id_level');
+
+            if (!$filter) {
+                $telemetriQuery->where(function ($q) {
+                    $q->where('kategori_level', '!=', 'normal')
+                      ->orWhere('status_sw420', true);
+                });
+            }
+
+            $telemetriLogs = $telemetriQuery->limit($limit)->get();
 
             foreach ($telemetriLogs as $t) {
                 $logs->push([
@@ -296,11 +340,14 @@ class DashboardController extends Controller
         $nodeA = Perangkat::where('kode_perangkat', 'ND-001')->orWhere('posisi_node', 'like', '%Node A%')->first();
         $nodeB = Perangkat::where('kode_perangkat', 'ND-002')->orWhere('posisi_node', 'like', '%Node B%')->first();
 
+        $waktuMulai = now();
+        $batasWaktu = $waktuMulai->copy()->addSeconds(60);
+
         $deteksi = Deteksi::create([
             'id_perangkat_a' => $nodeA?->getKey(),
             'id_perangkat_b' => $nodeB?->getKey(),
-            'waktu_node_a' => now(),
-            'waktu_node_b' => now(),
+            'waktu_node_a' => $waktuMulai,
+            'waktu_node_b' => $waktuMulai,
             'jeda_waktu_node' => 0.0,
             'status_konsensus' => true,
             'jenis' => 'uji_coba',
@@ -312,22 +359,43 @@ class DashboardController extends Controller
 
         $logAlarm = LogAlarm::create([
             'id_deteksi' => $deteksi->getKey(),
-            'waktu_alarm' => now(),
+            'waktu_alarm' => $waktuMulai,
             'jenis_alarm' => 'sirine',
             'status_alarm' => 'uji_coba',
             'pemicu' => 'Petugas RT (Manual)',
             'catatan' => 'Uji coba sirine peringatan berkala.',
         ]);
 
+        $eventId = 'uji-' . $deteksi->getKey() . '-' . $waktuMulai->timestamp;
+
+        $ujiCobaData = [
+            'aktif' => true,
+            'event_id' => $eventId,
+            'deteksi_id' => $deteksi->getKey(),
+            'log_alarm_id' => $logAlarm->getKey(),
+            'mulai_pada' => $waktuMulai->toIso8601String(),
+            'berakhir_pada' => $batasWaktu->toIso8601String(),
+            'durasi_detik' => 60,
+        ];
+
+        // Simpan status uji coba aktif dengan batas waktu otomatis 60 detik
+        cache()->put('uji_coba_aktif', $ujiCobaData, 60);
         cache()->put('uji_sirine_aktif', true, 60);
-        cache()->put('uji_sirine_mulai', now()->toIso8601String(), 60);
+        cache()->put('uji_sirine_mulai', $waktuMulai->toIso8601String(), 60);
         cache()->put('perintah_buzzer', true, 60);
         cache()->put('uji_sirine_deteksi_id', $deteksi->getKey(), 60);
+
+        // Hapus penanda situasi terkendali sebelumnya agar uji coba langsung tampil
+        cache()->forget('situasi_terkendali');
+        cache()->forget('situasi_terkendali_pada');
 
         if ($request->wantsJson() || $request->ajax()) {
             return response()->json([
                 'success' => true,
                 'message' => 'Mode uji sirine diaktifkan selama 60 detik.',
+                'event_id' => $eventId,
+                'status_wilayah' => 'uji_coba',
+                'sisa_detik' => 60,
                 'deteksi' => $deteksi,
                 'log_alarm' => $logAlarm,
             ]);
@@ -338,7 +406,13 @@ class DashboardController extends Controller
 
     public function stopUjiSirine(Request $request): JsonResponse|\Illuminate\Http\RedirectResponse
     {
-        $deteksiId = cache()->get('uji_sirine_deteksi_id');
+        $ujiCoba = cache()->get('uji_coba_aktif');
+        $deteksiId = is_array($ujiCoba) ? ($ujiCoba['deteksi_id'] ?? null) : null;
+        if (! $deteksiId) {
+            $deteksiId = cache()->get('uji_sirine_deteksi_id');
+        }
+
+        cache()->forget('uji_coba_aktif');
         cache()->forget('uji_sirine_aktif');
         cache()->forget('uji_sirine_mulai');
         cache()->forget('perintah_buzzer');
@@ -346,16 +420,27 @@ class DashboardController extends Controller
 
         if ($deteksiId) {
             Deteksi::whereKey($deteksiId)->update(['berakhir_pada' => now()]);
-            LogAlarm::where('id_deteksi', $deteksiId)->update([
+            $alarms = LogAlarm::where('id_deteksi', $deteksiId)
+                ->whereIn('status_alarm', ['uji_coba', 'menyala', 'aktif'])
+                ->get();
+        } else {
+            $alarms = LogAlarm::where('status_alarm', 'uji_coba')->get();
+        }
+
+        foreach ($alarms as $alarm) {
+            $start = $alarm->waktu_alarm ?? $alarm->created_at ?? now();
+            $durasi = max(1, (int) abs(now()->diffInSeconds($start)));
+            $alarm->forceFill([
                 'status_alarm' => 'selesai',
-                'waktu_selesai' => now(),
-            ]);
+                'durasi_detik' => $durasi,
+            ])->save();
         }
 
         if ($request->wantsJson() || $request->ajax()) {
             return response()->json([
                 'success' => true,
                 'message' => 'Uji sirine berhasil dihentikan.',
+                'status_wilayah' => 'aman',
             ]);
         }
 
@@ -364,26 +449,30 @@ class DashboardController extends Controller
 
     public function nyatakanSituasiAman(Request $request): JsonResponse|\Illuminate\Http\RedirectResponse
     {
+        $waktuSelesai = now();
+
+        // 1. Tutup SEMUA deteksi gempa / gangguan / uji coba yang belum selesai
+        Deteksi::whereNull('berakhir_pada')->update(['berakhir_pada' => $waktuSelesai]);
+
+        // Cari deteksi gempa terbaru untuk keperluan data ringkasan
         $activeDeteksi = Deteksi::where('jenis', 'gempa')
-            ->whereNull('berakhir_pada')
             ->latest('id_deteksi')
-            ->first()
-            ?? Deteksi::where('jenis', 'gempa')->latest('id_deteksi')->first();
+            ->first();
 
         $waktuMulai = $activeDeteksi?->waktu_node_a ?? now()->subMinutes(2);
-        $waktuSelesai = now();
         $durasiDetik = (int) abs($waktuSelesai->diffInSeconds($waktuMulai));
 
-        if ($activeDeteksi) {
-            $activeDeteksi->forceFill(['berakhir_pada' => $waktuSelesai])->save();
+        // 2. Tutup SEMUA log alarm yang masih aktif/menyala/uji coba dengan durasi aktual
+        $openAlarms = LogAlarm::whereIn('status_alarm', ['aktif', 'menyala', 'uji_coba'])->get();
+        foreach ($openAlarms as $alarm) {
+            $start = $alarm->waktu_alarm ?? $alarm->created_at ?? $waktuSelesai;
+            $alarmDurasi = max(1, (int) abs($waktuSelesai->diffInSeconds($start)));
+            $alarm->forceFill([
+                'status_alarm' => 'selesai',
+                'durasi_detik' => $alarmDurasi,
+                'catatan' => 'Situasi dinyatakan aman dan terkendali oleh petugas.',
+            ])->save();
         }
-
-        LogAlarm::whereIn('status_alarm', ['aktif', 'menyala', 'uji_coba'])
-            ->update([
-                'status_alarm' => 'dimatikan',
-                'waktu_selesai' => $waktuSelesai,
-                'durasi_detik' => $durasiDetik,
-            ]);
 
         $ringkasan = [
             'waktu_mulai' => $waktuMulai->toIso8601String(),
@@ -396,14 +485,27 @@ class DashboardController extends Controller
             'status' => 'terkendali',
         ];
 
-        cache()->put('situasi_terkendali', $ringkasan, 120);
+        // 3. Simpan status situasi terkendali di cache selama 60 detik
+        cache()->put('situasi_terkendali', $ringkasan, 60);
+        cache()->put('situasi_terkendali_pada', $waktuSelesai->toIso8601String(), 60);
+
+        // 4. Matikan flag uji coba, uji sirine & buzzer jika sedang aktif
+        cache()->forget('uji_coba_aktif');
         cache()->forget('uji_sirine_aktif');
+        cache()->forget('uji_sirine_mulai');
         cache()->forget('perintah_buzzer');
+        cache()->forget('uji_sirine_deteksi_id');
 
         if ($request->wantsJson() || $request->ajax()) {
             return response()->json([
                 'success' => true,
                 'message' => 'Situasi dinyatakan aman dan terkendali.',
+                'status_wilayah' => 'aman',
+                'status_sistem' => [
+                    'label' => 'AMAN',
+                    'key' => 'safe',
+                    'class' => 'bg-brand-aman text-white',
+                ],
                 'ringkasan' => $ringkasan,
             ]);
         }
@@ -418,17 +520,6 @@ class DashboardController extends Controller
         $nodeStatus = $this->buildNodeStatus();
         $systemStatus = $this->deriveSystemStatus();
         $chartData = $this->buildChartData();
-
-        // Paginate 10 data log per halaman
-        $allLogs = $this->buildRealtimeLog(100);
-        $page = (int) $request->query('page', 1);
-        $perPage = 10;
-        $items = $allLogs->slice(($page - 1) * $perPage, $perPage)->values();
-        $realtimeLog = new LengthAwarePaginator($items, $allLogs->count(), $perPage, $page, [
-            'path' => $request->url(),
-            'query' => $request->query(),
-        ]);
-
         $responsWarga = $this->buildResponsWarga();
 
         $onlineCount = collect($nodeStatus)->where('online', true)->count();
@@ -443,19 +534,20 @@ class DashboardController extends Controller
             $peakTodayTime = $peakRow?->dibuat_pada?->timezone(config('app.display_timezone'))->format('H:i');
         }
 
-        $totalNotifikasi = Notifikasi::count();
         $notifikasiHariIni = Notifikasi::whereDate('dikirim_pada', today())->count();
+        $totalNotifikasi = $notifikasiHariIni;
+        $wargaTerdaftar = \App\Models\Pengguna::where('peran', 'warga')->count();
         $totalDeteksiGempa = Deteksi::where('jenis', 'gempa')->count();
 
         $lokasi = \App\Models\Lokasi::first();
-        $ujiSirineAktif = (bool) cache()->get('uji_sirine_aktif', false);
+        $ujiSirineAktif = (bool) cache()->get('uji_coba_aktif') || (bool) cache()->get('uji_sirine_aktif', false);
         $situasiTerkendali = cache()->get('situasi_terkendali');
 
         return view('pages.dashboard', compact(
-            'nodeStatus', 'systemStatus', 'chartData', 'realtimeLog',
+            'nodeStatus', 'systemStatus', 'chartData',
             'responsWarga', 'onlineCount', 'totalNodes',
             'peakToday', 'peakTodayTime', 'totalNotifikasi',
-            'notifikasiHariIni', 'totalDeteksiGempa', 'lokasi',
+            'notifikasiHariIni', 'wargaTerdaftar', 'totalDeteksiGempa', 'lokasi',
             'ujiSirineAktif', 'situasiTerkendali'
         ));
     }
@@ -490,19 +582,32 @@ class DashboardController extends Controller
             $peakTodayTime = $peakRow?->dibuat_pada?->timezone(config('app.display_timezone'))->format('H:i');
         }
 
-        $totalNotifikasi = Notifikasi::count();
+        $notifikasiHariIni = Notifikasi::whereDate('dikirim_pada', today())->count();
+        $wargaTerdaftar = \App\Models\Pengguna::where('peran', 'warga')->count();
+
+        $ujiSirineAktif = (bool) cache()->get('uji_coba_aktif') || (bool) cache()->get('uji_sirine_aktif', false);
+        $sisaUjiSirine = 0;
+        if ($ujiSirineAktif) {
+            $ujiSirineMulai = cache()->get('uji_sirine_mulai');
+            if ($ujiSirineMulai) {
+                $elapsed = (int) abs(now()->diffInSeconds(Carbon::parse($ujiSirineMulai)));
+                $sisaUjiSirine = max(0, 60 - $elapsed);
+            }
+        }
 
         return response()->json([
             'node_status' => $nodeStatus,
             'system_status' => $systemStatus,
-            'uji_sirine_aktif' => (bool) cache()->get('uji_sirine_aktif', false),
+            'uji_sirine_aktif' => $ujiSirineAktif,
+            'uji_sirine_sisa_detik' => $sisaUjiSirine,
             'situasi_terkendali' => cache()->get('situasi_terkendali'),
             'summary' => [
                 'online_count' => $onlineCount,
                 'total_nodes' => $totalNodes,
                 'peak_today' => $peakToday !== null ? (float) $peakToday : null,
                 'peak_today_time' => $peakTodayTime,
-                'total_notifikasi' => $totalNotifikasi,
+                'total_notifikasi' => $notifikasiHariIni,
+                'warga_terdaftar' => $wargaTerdaftar,
                 'total_deteksi_gempa' => Deteksi::where('jenis', 'gempa')->count(),
             ],
             'chart_data' => $chartData,

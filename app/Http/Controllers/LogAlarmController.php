@@ -43,16 +43,20 @@ class LogAlarmController extends Controller
             $sirineTerakhirSubtext = trim("{$prefix} · {$jenisLabel}" . ($durasi ? " · {$durasi}" : ''));
         }
 
-        // Status sirine - based on latest alarm
+        // Status sirine - cek apakah ada alarm menyala atau uji coba aktif
+        $hasMenyala = LogAlarm::where('status_alarm', 'menyala')->exists();
+        $hasUjiCoba = (bool) cache()->get('uji_coba_aktif') || (bool) cache()->get('uji_sirine_aktif', false);
+
         $statusSirine = 'Siap';
-        $statusSirineSubtext = 'Uji terakhir berhasil';
+        $statusSirineSubtext = 'Tidak ada alarm aktif';
         $statusSirineKey = 'siap';
-        if ($latest) {
-            if ($latest->status_alarm === 'menyala') {
-                $statusSirine = 'Aktif';
-                $statusSirineSubtext = 'Sirine sedang berbunyi';
-                $statusSirineKey = 'aktif';
-            } elseif ($latest->status_alarm === 'gagal') {
+
+        if ($hasMenyala || $hasUjiCoba) {
+            $statusSirine = 'Menyala';
+            $statusSirineSubtext = $hasMenyala ? 'Sirine gempa sedang berbunyi' : 'Uji coba sirine sedang berlangsung';
+            $statusSirineKey = 'aktif';
+        } elseif ($latest) {
+            if ($latest->status_alarm === 'gagal') {
                 $statusSirine = 'Gagal';
                 $statusSirineSubtext = 'Periksa relay sirine';
                 $statusSirineKey = 'gagal';
@@ -61,9 +65,10 @@ class LogAlarmController extends Controller
                 $statusSirineSubtext = 'Alarm terakhir dibatalkan';
                 $statusSirineKey = 'siap';
             } else {
-                // selesai
                 $statusSirine = 'Siap';
-                $statusSirineSubtext = 'Uji terakhir berhasil';
+                $statusSirineSubtext = optional($latest->deteksi)->jenis === 'gempa'
+                    ? 'Sirine gempa terakhir selesai'
+                    : 'Uji terakhir berhasil';
                 $statusSirineKey = 'siap';
             }
         }

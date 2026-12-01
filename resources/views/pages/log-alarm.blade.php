@@ -56,7 +56,6 @@
                         <th>STATUS</th>
                         <th>DURASI</th>
                         <th>CATATAN PETUGAS</th>
-                        <th class="text-right">AKSI</th>
                     </tr>
                 </thead>
                 <tbody id="alarmRows" class="divide-y">
@@ -99,7 +98,7 @@
                             $waktuPrefix = $isToday ? 'Hari ini' : ($isYesterday ? 'Kemarin' : ($waktuCarbon ? $waktuCarbon->format('d M') : ''));
                             $waktuTime = $waktuCarbon ? $waktuCarbon->format('H:i:s') : '-';
                         @endphp
-                        <tr data-live-id="{{ $item->getKey() }}" data-alarm-id="{{ $item->getKey() }}" class="cursor-pointer hover:bg-gray-50 transition {{ $loop->first ? 'bg-blue-50/40' : '' }}">
+                        <tr data-live-id="{{ $item->getKey() }}" data-alarm-id="{{ $item->getKey() }}" class="hover:bg-gray-50 transition {{ $loop->first ? 'bg-blue-50/40' : '' }}">
                             <td class="py-3 font-mono text-[11px]">
                                 <span class="font-medium text-brand-text">{{ $waktuPrefix }}</span>
                                 {{ $waktuTime }}
@@ -111,32 +110,17 @@
                                 </span>
                             </td>
                             <td class="font-mono">{{ $item->durasi_detik !== null ? $item->durasi_detik . ' dtk' : '-' }}</td>
-                            <td class="text-[11px] text-brand-muted max-w-[200px] truncate">{{ $item->catatan ?? '—' }}</td>
-                            <td class="text-right">
-                                <button class="text-xs font-semibold text-brand-info hover:underline btn-ubah" data-alarm-id="{{ $item->getKey() }}" data-alarm-waktu="{{ $waktuPrefix }} {{ $waktuTime }}" data-alarm-catatan="{{ $item->catatan ?? '' }}">Ubah</button>
-                            </td>
+                            <td class="text-[11px] text-brand-muted max-w-[280px] truncate">{{ $item->catatan ?? '—' }}</td>
                         </tr>
                     @empty
                         <tr data-live-empty>
-                            <td colspan="6" class="py-8 text-center text-brand-muted">Belum ada log alarm</td>
+                            <td colspan="5" class="py-8 text-center text-brand-muted">Belum ada log alarm</td>
                         </tr>
                     @endforelse
                 </tbody>
             </table>
         </div>
         <div class="mt-4">{{ $logAlarm->links() }}</div>
-    </div>
-
-    {{-- ═══ Catatan Panel ═══ --}}
-    <div class="bg-white p-5 rounded-2xl border border-brand-border shadow-sm" id="catatanPanel" style="display: none;">
-        <h3 class="text-sm font-bold text-brand-text mb-3" id="catatanTitle">Catatan untuk alarm</h3>
-        <input type="hidden" id="catatanAlarmId" value="">
-        <textarea id="catatanTextarea" rows="3" class="w-full border border-brand-border rounded-xl px-4 py-3 text-xs text-brand-text focus:outline-none focus:ring-2 focus:ring-brand-aman/30 resize-none" placeholder="Tulis catatan petugas..."></textarea>
-        <div class="flex justify-end mt-3">
-            <button id="simpanCatatanBtn" class="px-5 py-2 rounded-xl bg-brand-aman text-white text-xs font-semibold hover:bg-emerald-700 transition shadow-sm">
-                Simpan Catatan
-            </button>
-        </div>
     </div>
 </main>
 
@@ -147,7 +131,6 @@ document.addEventListener('DOMContentLoaded', () => {
     const baseDataUrl = @json(route('log-alarm.data'));
     const currentPage = @json($logAlarm->currentPage());
     let activeStatus = @json($statusFilter);
-    let selectedAlarmId = null;
 
     const body = document.getElementById('alarmRows');
 
@@ -155,71 +138,6 @@ document.addEventListener('DOMContentLoaded', () => {
     document.getElementById('statusFilterSelect').addEventListener('change', function() {
         activeStatus = this.value;
         window.location.href = activeStatus ? `/log-alarm?status=${activeStatus}` : '/log-alarm';
-    });
-
-    // ═══ Ubah button click → show catatan panel ═══
-    document.addEventListener('click', e => {
-        const btn = e.target.closest('.btn-ubah');
-        if (!btn) return;
-        e.stopPropagation();
-
-        const alarmId = btn.dataset.alarmId;
-        const waktu = btn.dataset.alarmWaktu;
-        const catatan = btn.dataset.alarmCatatan;
-
-        selectedAlarmId = alarmId;
-        document.getElementById('catatanAlarmId').value = alarmId;
-        document.getElementById('catatanTitle').textContent = `Catatan untuk alarm ${waktu}`;
-        document.getElementById('catatanTextarea').value = catatan;
-        document.getElementById('catatanPanel').style.display = 'block';
-
-        // Highlight selected row
-        body.querySelectorAll('tr').forEach(r => r.classList.remove('bg-blue-50/40'));
-        btn.closest('tr')?.classList.add('bg-blue-50/40');
-
-        // Scroll to catatan
-        document.getElementById('catatanPanel').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-    });
-
-    // ═══ Simpan Catatan ═══
-    document.getElementById('simpanCatatanBtn').addEventListener('click', async () => {
-        const alarmId = document.getElementById('catatanAlarmId').value;
-        const catatan = document.getElementById('catatanTextarea').value;
-        if (!alarmId) return;
-
-        const btn = document.getElementById('simpanCatatanBtn');
-        const origText = btn.textContent;
-        btn.textContent = 'Menyimpan...';
-        btn.disabled = true;
-
-        try {
-            const resp = await fetch(`/log-alarm/${alarmId}/catatan`, {
-                method: 'PATCH',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'Accept': 'application/json',
-                    'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]')?.content || '',
-                },
-                body: JSON.stringify({ catatan }),
-            });
-
-            if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-
-            btn.textContent = '✓ Tersimpan';
-            setTimeout(() => { btn.textContent = origText; btn.disabled = false; }, 2000);
-
-            // Update the row's catatan cell & data attribute
-            const row = body.querySelector(`tr[data-alarm-id="${alarmId}"]`);
-            if (row) {
-                live.setText(row.cells[4], catatan || '—');
-                const ubahBtn = row.querySelector('.btn-ubah');
-                if (ubahBtn) ubahBtn.dataset.alarmCatatan = catatan;
-            }
-        } catch (err) {
-            console.error('Simpan catatan error:', err);
-            btn.textContent = 'Gagal menyimpan';
-            setTimeout(() => { btn.textContent = origText; btn.disabled = false; }, 2000);
-        }
     });
 
     // ═══ Helpers ═══
@@ -267,8 +185,8 @@ document.addEventListener('DOMContentLoaded', () => {
     // ═══ Table row creation ═══
     const makeRow = () => {
         const row = document.createElement('tr');
-        row.className = 'cursor-pointer hover:bg-gray-50 transition';
-        for (let c = 0; c < 6; c++) {
+        row.className = 'hover:bg-gray-50 transition';
+        for (let c = 0; c < 5; c++) {
             const td = document.createElement('td');
             if (c === 0) td.className = 'py-3 font-mono text-[11px]';
             if (c === 1) td.className = 'font-medium text-xs';
@@ -278,14 +196,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 td.appendChild(badge);
             }
             if (c === 3) td.className = 'font-mono';
-            if (c === 4) td.className = 'text-[11px] text-brand-muted max-w-[200px] truncate';
-            if (c === 5) {
-                td.className = 'text-right';
-                const btn = document.createElement('button');
-                btn.className = 'text-xs font-semibold text-brand-info hover:underline btn-ubah';
-                btn.textContent = 'Ubah';
-                td.appendChild(btn);
-            }
+            if (c === 4) td.className = 'text-[11px] text-brand-muted max-w-[280px] truncate';
             row.appendChild(td);
         }
         return row;
@@ -303,27 +214,30 @@ document.addEventListener('DOMContentLoaded', () => {
 
         live.setText(cells[3], item.duration_seconds !== null ? `${item.duration_seconds} dtk` : '-');
         live.setText(cells[4], item.notes || '—');
-
-        // Update ubah button data
-        const ubahBtn = cells[5].querySelector('.btn-ubah');
-        if (ubahBtn) {
-            ubahBtn.dataset.alarmId = item.id;
-            ubahBtn.dataset.alarmWaktu = formatWaktu(item.alarm_at);
-            ubahBtn.dataset.alarmCatatan = item.notes || '';
-        }
     };
 
-    // ═══ Live Polling ═══
+    // ═══ Live Polling setiap 2 detik ═══
     const dataUrl = (() => {
         const url = new URL(baseDataUrl, window.location.origin);
+        url.searchParams.set('page', currentPage);
         if (activeStatus) url.searchParams.set('status', activeStatus);
         return url.toString();
     })();
 
-    live.poll(dataUrl, result => {
-        updateSummary(result.summary);
-        live.syncRows(body, result.items || [], makeRow, updateRow, 'Belum ada log alarm', 6);
-    }, currentPage);
+    async function fetchLogAlarm() {
+        try {
+            const resp = await fetch(dataUrl, { headers: { Accept: 'application/json' }, cache: 'no-store' });
+            if (!resp.ok) return;
+            const result = await resp.json();
+            updateSummary(result.summary);
+            live.syncRows(body, result.items || [], makeRow, updateRow, 'Belum ada log alarm', 5);
+        } catch (err) {
+            console.error('Log alarm poll error:', err);
+        }
+    }
+
+    fetchLogAlarm();
+    setInterval(fetchLogAlarm, 2000);
 
 })();
 });

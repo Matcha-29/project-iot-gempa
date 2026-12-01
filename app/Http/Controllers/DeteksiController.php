@@ -2,9 +2,11 @@
 
 namespace App\Http\Controllers;
 
+use App\Http\Controllers\Api\ResponsWargaController;
 use App\Models\Deteksi;
 use App\Models\Lokasi;
 use App\Models\Notifikasi;
+use App\Models\Pengguna;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -60,9 +62,10 @@ class DeteksiController extends Controller
             default => ucfirst($item->jenis),
         };
 
-        // Respons warga summary
+        // Respons warga summary (hanya untuk kejadian gempa terkonfirmasi, bukan gangguan lokal / uji coba)
+        $isGangguan = in_array($item->jenis, ['gangguan_lokal', 'gangguan'], true) || ! $item->status_konsensus;
         $responsWarga = null;
-        if ($item->relationLoaded('responsWarga') && $item->responsWarga->count() > 0) {
+        if (! $isGangguan && $item->jenis === 'gempa' && $item->relationLoaded('responsWarga') && $item->responsWarga->count() > 0) {
             $aman = $item->responsWarga->where('status', 'aman')->count();
             $bantuan = $item->responsWarga->where('status', 'butuh_bantuan')->count();
             $belum = $item->responsWarga->whereNull('status')->count();
@@ -111,10 +114,13 @@ class DeteksiController extends Controller
             return null;
         }
 
-        $deteksi->loadMissing(['perangkatA', 'perangkatB', 'logAlarm', 'notifikasi', 'responsWarga.pengguna']);
+        // Force-reload responsWarga so polling always gets freshest status
+        $deteksi->load(['responsWarga.pengguna']);
+        $deteksi->loadMissing(['perangkatA', 'perangkatB', 'logAlarm', 'notifikasi']);
 
-        $lokasi = optional(optional($deteksi->perangkatA)->lokasi)->nama_lokasi
-            ?? optional(Lokasi::first())->nama_lokasi ?? '-';
+        $lokasiRecord = optional($deteksi->perangkatA)->lokasi ?? Lokasi::first();
+        $lokasi = $lokasiRecord?->nama_lokasi ?? '-';
+        $radiusMeter = (int) ($lokasiRecord?->radius_meter ?? 250);
 
         // Build timeline steps
         $timeline = [];
@@ -178,34 +184,78 @@ class DeteksiController extends Controller
             ];
         }
 
-        // Respons warga with details
-        $responsData = [
-            'aman' => 0,
-            'butuh_bantuan' => 0,
-            'belum_merespons' => 0,
-            'total' => 0,
-            'list_bantuan' => [],
-        ];
+        // Respons warga with details & GPS markers
+        $totalPenggunaAktif = Pengguna::where('status_akun', 'aktif')->count();
+        // Count using normalized status check for consistency
+        $aman = $deteksi->responsWarga->filter(function ($r) {
+            $s = strtolower(trim($r->status ?? ''));
+            return ! (str_contains($s, 'bantuan') || str_contains($s, 'darurat') || str_contains($s, 'help') || str_contains($s, 'danger'));
+        })->count();
+        $bantuan = $deteksi->responsWarga->filter(function ($r) {
+            $s = strtolower(trim($r->status ?? ''));
+            return str_contains($s, 'bantuan') || str_contains($s, 'darurat') || str_contains($s, 'help') || str_contains($s, 'danger');
+        })->count();
+        $belum = max(0, $totalPenggunaAktif - ($aman + $bantuan));
 
-        if ($deteksi->responsWarga->count() > 0) {
-            $responsData['aman'] = $deteksi->responsWarga->where('status', 'aman')->count();
-            $responsData['butuh_bantuan'] = $deteksi->responsWarga->where('status', 'butuh_bantuan')->count();
-            $responsData['belum_merespons'] = $deteksi->responsWarga->whereNull('status')->count();
-            $responsData['total'] = $deteksi->responsWarga->count();
+        $listBantuan = [];
+        $listSemua = [];
 
-            $responsData['list_bantuan'] = $deteksi->responsWarga
-                ->where('status', 'butuh_bantuan')
-                ->map(fn ($r) => [
-                    'id' => $r->id_respons,
-                    'nama' => optional($r->pengguna)->nama ?? '-',
-                    'no_telepon' => optional($r->pengguna)->no_telepon ?? '-',
-                    'waktu' => $r->created_at?->timezone(config('app.display_timezone'))->format('H:i'),
-                    'akurasi_meter' => $r->akurasi_meter,
-                    'latitude' => $r->latitude,
-                    'longitude' => $r->longitude,
-                    'ditangani' => $r->ditangani_pada !== null,
-                ])->values()->toArray();
+        foreach ($deteksi->responsWarga as $r) {
+            // Normalize status for display consistency
+            $normalizedStatus = strtolower(trim($r->status ?? ''));
+            if (str_contains($normalizedStatus, 'bantuan') || str_contains($normalizedStatus, 'darurat')
+                || str_contains($normalizedStatus, 'help') || str_contains($normalizedStatus, 'danger')) {
+                $normalizedStatus = 'butuh_bantuan';
+            } elseif ($normalizedStatus !== 'aman') {
+                $normalizedStatus = 'aman'; // default fallback
+            }
+
+            $lat = $r->latitude !== null ? (float) $r->latitude : null;
+            $lon = $r->longitude !== null ? (float) $r->longitude : null;
+
+            if ($lat === null || $lon === null) {
+                $coords = ResponsWargaController::generateRandomCoordinate();
+                $lat = $coords['latitude'];
+                $lon = $coords['longitude'];
+                $r->update(['latitude' => $lat, 'longitude' => $lon]);
+            }
+
+            $zoneInfo = ResponsWargaController::calculateZoneStatus($lat, $lon);
+            $waktuFormatted = ($r->updated_at ?? $r->created_at)?->timezone(config('app.display_timezone'))->format('H:i') ?? '-';
+            $waktuFull = ($r->updated_at ?? $r->created_at)?->timezone(config('app.display_timezone'))->format('d M Y H:i:s') ?? '-';
+
+            $itemData = [
+                'id' => $r->id_respons,
+                'nama' => optional($r->pengguna)->nama ?? '-',
+                'nomor_rumah' => optional($r->pengguna)->nomor_rumah ?? '-',
+                'no_telepon' => optional($r->pengguna)->no_telepon ?? '-',
+                'status' => $normalizedStatus,
+                'status_label' => $normalizedStatus === 'butuh_bantuan' ? 'Butuh Bantuan' : 'Aman',
+                'waktu' => $waktuFormatted,
+                'waktu_full' => $waktuFull,
+                'akurasi_meter' => $r->akurasi_meter,
+                'latitude' => $lat,
+                'longitude' => $lon,
+                'jarak_meter' => $zoneInfo['jarak_meter'],
+                'dalam_zona' => $zoneInfo['dalam_zona'],
+                'zona_label' => $zoneInfo['zona_label'],
+                'ditangani' => $r->ditangani_pada !== null,
+            ];
+
+            $listSemua[] = $itemData;
+            if ($normalizedStatus === 'butuh_bantuan') {
+                $listBantuan[] = $itemData;
+            }
         }
+
+        $responsData = [
+            'aman' => $aman,
+            'butuh_bantuan' => $bantuan,
+            'belum_merespons' => $belum,
+            'total' => $deteksi->responsWarga->count(),
+            'list_bantuan' => $listBantuan,
+            'list_semua' => $listSemua,
+        ];
 
         // Jenis label
         $jenisLabel = match ($deteksi->jenis) {
@@ -214,6 +264,36 @@ class DeteksiController extends Controller
             'uji_coba' => 'Uji coba',
             default => ucfirst($deteksi->jenis),
         };
+
+        $node1Device = ($deteksi->perangkatA && $deteksi->perangkatA->kode_perangkat === 'ND-001')
+            ? $deteksi->perangkatA
+            : \App\Models\Perangkat::where('kode_perangkat', 'ND-001')->first();
+        $node2Device = ($deteksi->perangkatB && $deteksi->perangkatB->kode_perangkat === 'ND-002')
+            ? $deteksi->perangkatB
+            : \App\Models\Perangkat::where('kode_perangkat', 'ND-002')->first();
+
+        $nodeALat = $node1Device?->latitude !== null ? (float) $node1Device->latitude : -8.157800;
+        $nodeALon = $node1Device?->longitude !== null ? (float) $node1Device->longitude : 113.722500;
+        $nodeBLat = $node2Device?->latitude !== null ? (float) $node2Device->latitude : -8.159200;
+        $nodeBLon = $node2Device?->longitude !== null ? (float) $node2Device->longitude : 113.724100;
+
+        $midLat = ($nodeALat + $nodeBLat) / 2;
+        $midLon = ($nodeALon + $nodeBLon) / 2;
+
+        $centerLat = ($lokasiRecord?->latitude !== null && (float) $lokasiRecord->latitude !== 0.0)
+            ? (float) $lokasiRecord->latitude
+            : $midLat;
+        $centerLon = ($lokasiRecord?->longitude !== null && (float) $lokasiRecord->longitude !== 0.0)
+            ? (float) $lokasiRecord->longitude
+            : $midLon;
+
+        // Jika koordinat pusat terpaut > 500m dari posisi Node 1 / Node 2, gunakan titik tengah kedua node
+        $distA = ResponsWargaController::calculateZoneStatus($nodeALat, $nodeALon, $centerLat, $centerLon)['jarak_meter'] ?? 0;
+        $distB = ResponsWargaController::calculateZoneStatus($nodeBLat, $nodeBLon, $centerLat, $centerLon)['jarak_meter'] ?? 0;
+        if ($distA > 500 || $distB > 500) {
+            $centerLat = $midLat;
+            $centerLon = $midLon;
+        }
 
         return [
             'id' => $deteksi->id_deteksi,
@@ -224,6 +304,25 @@ class DeteksiController extends Controller
             'lokasi' => $lokasi,
             'timeline' => $timeline,
             'respons_warga' => $responsData,
+            'nodes' => [
+                'node_a' => [
+                    'kode' => $node1Device?->kode_perangkat ?? 'ND-001',
+                    'nama' => 'Node A',
+                    'latitude' => $nodeALat,
+                    'longitude' => $nodeALon,
+                ],
+                'node_b' => [
+                    'kode' => $node2Device?->kode_perangkat ?? 'ND-002',
+                    'nama' => 'Node B',
+                    'latitude' => $nodeBLat,
+                    'longitude' => $nodeBLon,
+                ],
+                'center' => [
+                    'latitude' => $centerLat,
+                    'longitude' => $centerLon,
+                    'radius' => $radiusMeter,
+                ],
+            ],
         ];
     }
 
@@ -283,9 +382,12 @@ class DeteksiController extends Controller
             : $deteksi->first();
         $deteksiDetail = $this->buildDeteksiDetail($detailItem);
 
+        $lokasi = Lokasi::first();
+
         return response()->json([
             'items' => $deteksi->getCollection()->map(fn (Deteksi $item) => $this->serializeDeteksi($item))->values(),
             'detail' => $deteksiDetail,
+            'radius_meter' => (int) ($lokasi?->radius_meter ?? 250),
             'pagination' => [
                 'current_page' => $deteksi->currentPage(),
                 'last_page' => $deteksi->lastPage(),

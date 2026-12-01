@@ -1,20 +1,34 @@
 @extends('layouts.app', ['title' => 'Deteksi - Sistem Deteksi Gempa IoT'])
 @section('main-content')
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="" />
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+<style>
+    #map-respons-warga .leaflet-pane { z-index: 10 !important; }
+    #map-respons-warga .leaflet-top, #map-respons-warga .leaflet-bottom { z-index: 20 !important; }
+    .custom-node-icon, .warga-pin-icon { background: transparent !important; border: none !important; }
+
+    /* Pulsing ring animation for butuh_bantuan markers */
+    @keyframes pulse-ring {
+        0% { transform: scale(1); opacity: 0.8; }
+        70% { transform: scale(2.2); opacity: 0; }
+        100% { transform: scale(2.2); opacity: 0; }
+    }
+    .warga-sos-pulse {
+        position: relative;
+    }
+    .warga-sos-pulse::before {
+        content: '';
+        position: absolute;
+        inset: -2px;
+        border-radius: 50%;
+        background: rgba(239, 68, 68, 0.5);
+        animation: pulse-ring 1.5s ease-out infinite;
+        z-index: -1;
+    }
+</style>
 @include('components.navbar', ['title' => 'Deteksi dan Peta Respons Warga', 'subtitle' => 'Riwayat kejadian getaran dan hasil verifikasi konsensus 2 node'])
 
 <main class="p-6 space-y-5">
-    {{-- ═══ Header Row ═══ --}}
-    <div class="flex items-start justify-between">
-        <div>
-            <h2 class="text-xl font-bold text-brand-text">Deteksi</h2>
-            <p class="text-xs text-brand-muted mt-0.5">Riwayat kejadian getaran dan hasil verifikasi konsensus 2 node</p>
-        </div>
-        <button class="px-4 py-2 rounded-xl border border-brand-border text-xs font-semibold text-brand-text hover:bg-gray-50 transition flex items-center gap-2">
-            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
-            Unduh Laporan
-        </button>
-    </div>
-
     {{-- ═══ Table Card ═══ --}}
     <div class="bg-white p-5 rounded-2xl border border-brand-border shadow-sm">
         {{-- Filter tabs --}}
@@ -49,7 +63,7 @@
                         <th>NODE</th>
                         <th>SELISIH</th>
                         <th>KONSENSUS</th>
-                        <th>KEPARAHAN</th>
+                        <th>TINGKAT GETARAN</th>
                         <th>RESPONS WARGA</th>
                     </tr>
                 </thead>
@@ -63,14 +77,19 @@
                             $isKonsensus = $item->status_konsensus;
                             $keparahanKey = strtolower($item->tingkat_keparahan ?? '');
 
-                            // Respons warga
-                            $responsAman = $item->responsWarga->where('status', 'aman')->count();
-                            $responsBantuan = $item->responsWarga->where('status', 'butuh_bantuan')->count();
-                            $responsBelum = $item->responsWarga->whereNull('status')->count();
-                            $responsTotal = $item->responsWarga->count();
-                            $responsText = $responsTotal > 0
-                                ? "{$responsAman} aman · {$responsBantuan} bantuan · {$responsBelum} belum"
-                                : ($item->jenis === 'gangguan_lokal' ? 'Tidak ada notifikasi' : '-');
+                            // Respons warga (selalu 'Tidak ada notifikasi' untuk gangguan lokal)
+                            $isGangguanRow = in_array($item->jenis, ['gangguan_lokal', 'gangguan'], true) || ! $item->status_konsensus;
+                            if ($isGangguanRow) {
+                                $responsText = 'Tidak ada notifikasi';
+                            } else {
+                                $responsAman = $item->responsWarga->where('status', 'aman')->count();
+                                $responsBantuan = $item->responsWarga->where('status', 'butuh_bantuan')->count();
+                                $responsBelum = $item->responsWarga->whereNull('status')->count();
+                                $responsTotal = $item->responsWarga->count();
+                                $responsText = $responsTotal > 0
+                                    ? "{$responsAman} aman · {$responsBantuan} bantuan · {$responsBelum} belum"
+                                    : '-';
+                            }
 
                             // Jenis label for keparahan badge
                             $keparahanLabel = $item->tingkat_keparahan ? ucfirst($item->tingkat_keparahan) : ($item->jenis === 'gangguan_lokal' ? 'Gangguan lokal' : '-');
@@ -174,91 +193,73 @@
         </div>
 
         {{-- Lokasi dan Respons Warga: 3 cols --}}
-        <div class="col-span-3 bg-white p-5 rounded-2xl border border-brand-border shadow-sm">
-            <div class="flex items-center justify-between mb-3">
-                <h3 class="text-sm font-bold text-brand-text">Lokasi dan Respons Warga</h3>
-                @if($deteksiDetail)
-                    <div class="flex items-center gap-4 text-[10px] font-semibold">
-                        <div class="flex items-center gap-1.5">
-                            <span class="w-2.5 h-2.5 rounded-full bg-emerald-500"></span>
-                            Aman <span id="respAmanCount" class="text-brand-muted">{{ $deteksiDetail['respons_warga']['aman'] }}</span>
-                        </div>
-                        <div class="flex items-center gap-1.5">
-                            <span class="w-2.5 h-2.5 rounded-full bg-red-500"></span>
-                            Butuh bantuan <span id="respBantuanCount" class="text-brand-muted">{{ $deteksiDetail['respons_warga']['butuh_bantuan'] }}</span>
-                        </div>
-                        <div class="flex items-center gap-1.5">
-                            <span class="w-2.5 h-2.5 rounded-full bg-gray-400"></span>
-                            Belum merespons <span id="respBelumCount" class="text-brand-muted">{{ $deteksiDetail['respons_warga']['belum_merespons'] }}</span>
-                        </div>
+        <div class="col-span-3 bg-white p-5 rounded-2xl border border-brand-border shadow-sm flex flex-col justify-between">
+            <div>
+                <div class="flex items-center justify-between mb-3">
+                    <div>
+                        <h3 class="text-sm font-bold text-brand-text">Peta Sebaran & Respons Warga</h3>
+                        <p class="text-[10px] text-brand-muted">Titik sensor diagonal & koordinat GPS warga real-time</p>
                     </div>
-                @endif
-            </div>
-
-            {{-- Map placeholder --}}
-            <div class="relative bg-brand-bg rounded-xl border border-brand-border overflow-hidden mb-4" style="height: 220px;">
-                {{-- Grid illustration --}}
-                <div class="absolute inset-0 p-4">
-                    {{-- Grid lines --}}
-                    <svg class="w-full h-full" xmlns="http://www.w3.org/2000/svg">
-                        <defs>
-                            <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
-                                <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#D1D5DB" stroke-width="0.5"/>
-                            </pattern>
-                        </defs>
-                        <rect width="100%" height="100%" fill="url(#grid)"/>
-                        {{-- Diagonal line from Node A to Node B --}}
-                        <line x1="10%" y1="10%" x2="90%" y2="90%" stroke="#94A3B8" stroke-width="1" stroke-dasharray="4"/>
-                    </svg>
-                    {{-- Node A marker --}}
-                    <div class="absolute top-3 left-3 w-7 h-7 rounded-lg bg-blue-600 text-white flex items-center justify-center text-[10px] font-bold shadow">A</div>
-                    {{-- Node B marker --}}
-                    <div class="absolute bottom-3 right-3 w-7 h-7 rounded-lg bg-amber-600 text-white flex items-center justify-center text-[10px] font-bold shadow">B</div>
-
-                    {{-- Respons dots (illustrative positions) --}}
-                    @if($deteksiDetail && $deteksiDetail['respons_warga']['total'] > 0)
-                        @php
-                            $allResponses = collect($deteksiDetail['respons_warga']['list_bantuan'] ?? []);
-                        @endphp
-                        @for($dotIdx = 0; $dotIdx < min($deteksiDetail['respons_warga']['aman'], 8); $dotIdx++)
-                            <div class="absolute w-3 h-3 rounded-full bg-emerald-500 shadow-sm" style="top: {{ rand(20, 80) }}%; left: {{ rand(15, 85) }}%;"></div>
-                        @endfor
-                        @for($dotIdx = 0; $dotIdx < min($deteksiDetail['respons_warga']['butuh_bantuan'], 4); $dotIdx++)
-                            <div class="absolute w-4 h-4 rounded-full bg-red-500 shadow-sm border border-white" style="top: {{ rand(25, 75) }}%; left: {{ rand(20, 80) }}%;"></div>
-                        @endfor
-                        @for($dotIdx = 0; $dotIdx < min($deteksiDetail['respons_warga']['belum_merespons'], 6); $dotIdx++)
-                            <div class="absolute w-3 h-3 rounded-full bg-gray-400 shadow-sm" style="top: {{ rand(15, 85) }}%; left: {{ rand(10, 90) }}%;"></div>
-                        @endfor
+                    @if($deteksiDetail)
+                        <div class="flex items-center gap-3 text-[11px] font-semibold">
+                            <div class="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800">
+                                <span class="w-2.5 h-2.5 rounded-full bg-emerald-500"></span>
+                                Aman <span id="respAmanCount" class="font-bold">{{ $deteksiDetail['respons_warga']['aman'] }}</span>
+                            </div>
+                            <div class="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-red-50 border border-red-200 text-red-800">
+                                <span class="w-2.5 h-2.5 rounded-full bg-red-500 animate-pulse"></span>
+                                Butuh bantuan <span id="respBantuanCount" class="font-bold">{{ $deteksiDetail['respons_warga']['butuh_bantuan'] }}</span>
+                            </div>
+                            <div class="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-gray-100 border border-gray-200 text-gray-700">
+                                <span class="w-2.5 h-2.5 rounded-full bg-gray-400"></span>
+                                Belum merespons <span id="respBelumCount" class="font-bold">{{ $deteksiDetail['respons_warga']['belum_merespons'] }}</span>
+                            </div>
+                        </div>
                     @endif
                 </div>
-                <p class="absolute bottom-1 left-0 right-0 text-center text-[8px] text-brand-muted px-2">
-                    Peta ilustrasi. Saat dibangun, ganti dengan peta sungguhan (misalnya Leaflet atau Google Maps). Garis diagonal menghubungkan Node A dan Node B.
-                </p>
+
+                {{-- Real-time Leaflet Map Container --}}
+                <div id="map-respons-warga" class="w-full rounded-xl border border-brand-border overflow-hidden mb-4 shadow-inner" style="height: 320px; z-index: 1;"></div>
             </div>
 
             {{-- Warga needing help list --}}
-            <div class="space-y-2 max-h-[120px] overflow-y-auto" id="respBantuanList">
-                @if($deteksiDetail && count($deteksiDetail['respons_warga']['list_bantuan']) > 0)
-                    @foreach($deteksiDetail['respons_warga']['list_bantuan'] as $w)
-                        <div class="flex items-center justify-between p-2.5 rounded-xl bg-gray-50 border border-brand-border/50">
-                            <div class="flex items-center gap-3">
-                                <span class="w-2.5 h-2.5 rounded-full bg-red-500 shrink-0"></span>
-                                <div>
-                                    <p class="text-xs font-semibold text-brand-text">{{ $w['nama'] }}</p>
-                                    <p class="text-[10px] text-brand-muted">Lapor {{ $w['waktu'] ?? '-' }} · akurasi ±{{ $w['akurasi_meter'] ?? '?' }} m</p>
+            <div>
+                <div class="text-[11px] font-bold text-brand-text mb-2 flex items-center justify-between">
+                    <span>Daftar Warga Butuh Bantuan</span>
+                    <span class="text-[10px] text-brand-muted font-normal">Klik "Buka di peta" untuk fokus ke lokasi warga</span>
+                </div>
+                <div class="space-y-2 max-h-[140px] overflow-y-auto pr-1" id="respBantuanList">
+                    @if($deteksiDetail && count($deteksiDetail['respons_warga']['list_bantuan']) > 0)
+                        @foreach($deteksiDetail['respons_warga']['list_bantuan'] as $w)
+                            <div class="flex items-center justify-between p-2.5 rounded-xl bg-red-50/50 border border-red-100 hover:border-red-200 transition">
+                                <div class="flex items-center gap-3">
+                                    <span class="w-2.5 h-2.5 rounded-full bg-red-500 shrink-0"></span>
+                                    <div>
+                                        <div class="flex items-center gap-2">
+                                            <p class="text-xs font-bold text-brand-text">{{ $w['nama'] }}</p>
+                                            <span class="text-[10px] font-mono text-gray-500">Rumah {{ $w['nomor_rumah'] ?? '-' }}</span>
+                                        </div>
+                                        <p class="text-[10px] text-brand-muted">Lapor {{ $w['waktu'] ?? '-' }} · <span class="{{ $w['dalam_zona'] ? 'text-blue-600 font-medium' : 'text-amber-600 font-medium' }}">{{ $w['zona_label'] ?? '-' }}</span></p>
+                                    </div>
+                                </div>
+                                <div class="flex items-center gap-2">
+                                    @if($w['latitude'] && $w['longitude'])
+                                        <button type="button" onclick="focusWargaOnMap('{{ $w['id'] }}', {{ $w['latitude'] }}, {{ $w['longitude'] }})" class="text-[10px] font-semibold text-brand-info hover:underline flex items-center gap-1">
+                                            Buka di peta
+                                        </button>
+                                    @endif
+                                    @if(!empty($w['no_telepon']) && $w['no_telepon'] !== '-')
+                                        <a href="tel:{{ $w['no_telepon'] }}" class="px-2.5 py-1 rounded-lg border border-brand-border text-[10px] font-semibold text-brand-text hover:bg-gray-100 transition">Hubungi</a>
+                                    @endif
                                 </div>
                             </div>
-                            <div class="flex items-center gap-2">
-                                <button class="text-[10px] font-semibold text-brand-info hover:underline">Buka di peta</button>
-                                <button class="px-3 py-1 rounded-lg border border-brand-border text-[10px] font-semibold text-brand-text hover:bg-gray-100 transition">Hubungi</button>
-                            </div>
-                        </div>
-                    @endforeach
-                @else
-                    <p class="text-center py-4 text-xs text-brand-muted">
-                        {{ $deteksiDetail ? 'Tidak ada warga yang membutuhkan bantuan' : 'Pilih baris deteksi untuk melihat detail' }}
-                    </p>
-                @endif
+                        @endforeach
+                    @else
+                        <p class="text-center py-4 text-xs text-brand-muted">
+                            {{ $deteksiDetail ? 'Tidak ada warga yang membutuhkan bantuan' : 'Pilih baris deteksi untuk melihat detail' }}
+                        </p>
+                    @endif
+                </div>
             </div>
         </div>
     </div>
@@ -274,6 +275,190 @@ document.addEventListener('DOMContentLoaded', () => {
     let selectedDeteksiId = @json($deteksiDetail['id'] ?? null);
 
     const body = document.getElementById('detectionRows');
+
+    // ═══ Leaflet Map Implementation ═══
+    let map = null;
+    let nodeAMarker = null;
+    let nodeBMarker = null;
+    let diagonalPolyline = null;
+    let zoneCircle = null;
+    let wargaLayerGroup = null;
+    const wargaMarkersMap = new Map();
+
+    let nodeALat = @json((float) ($deteksiDetail['nodes']['node_a']['latitude'] ?? -8.157800));
+    let nodeALon = @json((float) ($deteksiDetail['nodes']['node_a']['longitude'] ?? 113.722500));
+    let nodeBLat = @json((float) ($deteksiDetail['nodes']['node_b']['latitude'] ?? -8.159200));
+    let nodeBLon = @json((float) ($deteksiDetail['nodes']['node_b']['longitude'] ?? 113.724100));
+    let centerLat = @json((float) ($deteksiDetail['nodes']['center']['latitude'] ?? ($lokasi->latitude ?? -8.158500)));
+    let centerLon = @json((float) ($deteksiDetail['nodes']['center']['longitude'] ?? ($lokasi->longitude ?? 113.723300)));
+    let centerRadius = @json((int) ($deteksiDetail['nodes']['center']['radius'] ?? ($lokasi->radius_meter ?? 250)));
+
+    function initMap() {
+        const mapEl = document.getElementById('map-respons-warga');
+        if (!mapEl || typeof L === 'undefined') return;
+
+        if (map) {
+            map.invalidateSize();
+            return;
+        }
+
+        map = L.map('map-respons-warga', {
+            center: [centerLat, centerLon],
+            zoom: 16,
+            zoomControl: true,
+            scrollWheelZoom: true
+        });
+
+        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+            maxZoom: 19,
+            attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
+        }).addTo(map);
+
+        // Marker Node A
+        const iconNodeA = L.divIcon({
+            className: 'custom-node-icon',
+            html: `<div class="w-8 h-8 rounded-xl bg-blue-600 text-white flex items-center justify-center text-xs font-bold shadow-lg border-2 border-white ring-2 ring-blue-300">A</div>`,
+            iconSize: [32, 32],
+            iconAnchor: [16, 16],
+            popupAnchor: [0, -18]
+        });
+        nodeAMarker = L.marker([nodeALat, nodeALon], { icon: iconNodeA, title: 'Node A (ND-001)' }).addTo(map);
+        nodeAMarker.bindPopup(`
+            <div class="text-xs p-1 font-sans">
+                <div class="font-bold text-blue-700 flex items-center gap-1.5">
+                    <span class="w-2 h-2 rounded-full bg-blue-600"></span> Node A (ND-001)
+                </div>
+                <div class="text-[10px] text-gray-500 mt-0.5">Titik Sensor Diagonal 1 (Utara-Barat)</div>
+                <div class="text-[10px] font-mono text-gray-700 mt-1 bg-gray-50 p-1 rounded border">${nodeALat.toFixed(6)}, ${nodeALon.toFixed(6)}</div>
+            </div>
+        `);
+
+        // Marker Node B
+        const iconNodeB = L.divIcon({
+            className: 'custom-node-icon',
+            html: `<div class="w-8 h-8 rounded-xl bg-amber-600 text-white flex items-center justify-center text-xs font-bold shadow-lg border-2 border-white ring-2 ring-amber-300">B</div>`,
+            iconSize: [32, 32],
+            iconAnchor: [16, 16],
+            popupAnchor: [0, -18]
+        });
+        nodeBMarker = L.marker([nodeBLat, nodeBLon], { icon: iconNodeB, title: 'Node B (ND-002)' }).addTo(map);
+        nodeBMarker.bindPopup(`
+            <div class="text-xs p-1 font-sans">
+                <div class="font-bold text-amber-700 flex items-center gap-1.5">
+                    <span class="w-2 h-2 rounded-full bg-amber-600"></span> Node B (ND-002)
+                </div>
+                <div class="text-[10px] text-gray-500 mt-0.5">Titik Sensor Diagonal 2 (Selatan-Timur)</div>
+                <div class="text-[10px] font-mono text-gray-700 mt-1 bg-gray-50 p-1 rounded border">${nodeBLat.toFixed(6)}, ${nodeBLon.toFixed(6)}</div>
+            </div>
+        `);
+
+        // Dashed polyline connecting Node A and Node B
+        diagonalPolyline = L.polyline([
+            [nodeALat, nodeALon],
+            [nodeBLat, nodeBLon]
+        ], {
+            color: '#2563eb',
+            weight: 2.5,
+            dashArray: '6, 8',
+            opacity: 0.8
+        }).addTo(map);
+
+        // Transparent circle (radius from Lokasi) around midpoint
+        zoneCircle = L.circle([centerLat, centerLon], {
+            radius: centerRadius,
+            color: '#3b82f6',
+            fillColor: '#93c5fd',
+            fillOpacity: 0.15,
+            weight: 1.5,
+            dashArray: '5, 5'
+        }).addTo(map);
+        zoneCircle.bindTooltip(`Area Pantau Diagonal (Radius ${centerRadius}m)`, { direction: 'top', className: 'text-xs' });
+
+        wargaLayerGroup = L.layerGroup().addTo(map);
+
+        setTimeout(() => map.invalidateSize(), 300);
+    }
+
+    function updateWargaMarkers(listSemua) {
+        if (!map || !wargaLayerGroup) return;
+
+        wargaLayerGroup.clearLayers();
+        wargaMarkersMap.clear();
+
+        if (!Array.isArray(listSemua) || listSemua.length === 0) return;
+
+        listSemua.forEach(w => {
+            if (!w.latitude || !w.longitude) return;
+
+            const isBantuan = (w.status === 'butuh_bantuan');
+            const markerSize = isBantuan ? 'w-7 h-7' : 'w-6 h-6';
+            const badgeBg = isBantuan ? 'bg-red-600 ring-2 ring-red-300' : 'bg-emerald-500 ring-2 ring-emerald-300';
+            const glyph = isBantuan ? '!' : '✓';
+            const pulseClass = isBantuan ? 'warga-sos-pulse' : '';
+            const iconDim = isBantuan ? [28, 28] : [24, 24];
+            const iconAnch = isBantuan ? [14, 14] : [12, 12];
+
+            const icon = L.divIcon({
+                className: 'warga-pin-icon',
+                html: `<div class="${markerSize} rounded-full ${badgeBg} ${pulseClass} text-white flex items-center justify-center text-[10px] font-bold shadow-md border-2 border-white cursor-pointer hover:scale-125 transition-transform">${glyph}</div>`,
+                iconSize: iconDim,
+                iconAnchor: iconAnch,
+                popupAnchor: [0, -14]
+            });
+
+            const marker = L.marker([w.latitude, w.longitude], { icon: icon });
+
+            const zonaBadgeCls = w.dalam_zona
+                ? 'text-blue-700 bg-blue-50 border-blue-200'
+                : 'text-amber-700 bg-amber-50 border-amber-200';
+
+            const popupContent = `
+                <div class="text-xs p-1 space-y-1.5 min-w-[210px] font-sans">
+                    <div class="flex items-center justify-between border-b pb-1">
+                        <span class="font-bold text-gray-900">${escapeHtml(w.nama)}</span>
+                        <span class="text-[10px] font-mono text-gray-500">Rumah ${escapeHtml(w.nomor_rumah || '-')}</span>
+                    </div>
+                    <div class="flex items-center justify-between text-[11px]">
+                        <span class="text-gray-500">Status:</span>
+                        ${isBantuan 
+                            ? '<span class="px-2 py-0.5 rounded font-bold bg-red-100 text-red-800 text-[10px]">BUTUH BANTUAN</span>' 
+                            : '<span class="px-2 py-0.5 rounded font-bold bg-emerald-100 text-emerald-800 text-[10px]">AMAN</span>'}
+                    </div>
+                    <div class="flex items-center justify-between text-[11px]">
+                        <span class="text-gray-500">Waktu Lapor:</span>
+                        <span class="font-mono text-gray-700 text-[10px]">${escapeHtml(w.waktu_full || w.waktu || '-')}</span>
+                    </div>
+                    <div class="flex items-center justify-between text-[11px]">
+                        <span class="text-gray-500">No. Telepon:</span>
+                        <span class="font-mono text-gray-700 text-[10px]">${escapeHtml(w.no_telepon || '-')}</span>
+                    </div>
+                    <div class="pt-1 border-t">
+                        <span class="inline-block px-2 py-0.5 rounded text-[10px] font-semibold border ${zonaBadgeCls}">
+                            ${escapeHtml(w.zona_label || (w.dalam_zona ? 'Dalam Area Pantau' : 'Di Luar Area Pantau'))}
+                        </span>
+                    </div>
+                </div>
+            `;
+
+            marker.bindPopup(popupContent);
+            wargaLayerGroup.addLayer(marker);
+
+            if (w.id) {
+                wargaMarkersMap.set(String(w.id), marker);
+            }
+        });
+    }
+
+    window.focusWargaOnMap = function(wargaId, lat, lon) {
+        if (!map) return;
+        map.setView([lat, lon], 17, { animate: true });
+        const marker = wargaMarkersMap.get(String(wargaId));
+        if (marker) {
+            setTimeout(() => {
+                marker.openPopup();
+            }, 300);
+        }
+    };
 
     // ═══ Row click for detail ═══
     body.addEventListener('click', e => {
@@ -341,6 +526,65 @@ document.addEventListener('DOMContentLoaded', () => {
             timeline.innerHTML = html;
         }
 
+        // Sync nodes, center coordinates, & circle radius from Lokasi on LIVE polling
+        if (detail.nodes) {
+            const na = detail.nodes.node_a;
+            const nb = detail.nodes.node_b;
+            const nc = detail.nodes.center;
+
+            if (na && (na.latitude !== nodeALat || na.longitude !== nodeALon)) {
+                nodeALat = na.latitude;
+                nodeALon = na.longitude;
+                if (nodeAMarker) {
+                    nodeAMarker.setLatLng([nodeALat, nodeALon]);
+                    nodeAMarker.setPopupContent(`
+                        <div class="text-xs p-1 font-sans">
+                            <div class="font-bold text-blue-700 flex items-center gap-1.5">
+                                <span class="w-2 h-2 rounded-full bg-blue-600"></span> Node A (ND-001)
+                            </div>
+                            <div class="text-[10px] text-gray-500 mt-0.5">Titik Sensor Diagonal 1 (Utara-Barat)</div>
+                            <div class="text-[10px] font-mono text-gray-700 mt-1 bg-gray-50 p-1 rounded border">${nodeALat.toFixed(6)}, ${nodeALon.toFixed(6)}</div>
+                        </div>
+                    `);
+                }
+            }
+
+            if (nb && (nb.latitude !== nodeBLat || nb.longitude !== nodeBLon)) {
+                nodeBLat = nb.latitude;
+                nodeBLon = nb.longitude;
+                if (nodeBMarker) {
+                    nodeBMarker.setLatLng([nodeBLat, nodeBLon]);
+                    nodeBMarker.setPopupContent(`
+                        <div class="text-xs p-1 font-sans">
+                            <div class="font-bold text-amber-700 flex items-center gap-1.5">
+                                <span class="w-2 h-2 rounded-full bg-amber-600"></span> Node B (ND-002)
+                            </div>
+                            <div class="text-[10px] text-gray-500 mt-0.5">Titik Sensor Diagonal 2 (Selatan-Timur)</div>
+                            <div class="text-[10px] font-mono text-gray-700 mt-1 bg-gray-50 p-1 rounded border">${nodeBLat.toFixed(6)}, ${nodeBLon.toFixed(6)}</div>
+                        </div>
+                    `);
+                }
+            }
+
+            if (diagonalPolyline) {
+                diagonalPolyline.setLatLngs([[nodeALat, nodeALon], [nodeBLat, nodeBLon]]);
+            }
+
+            if (nc && (nc.latitude !== centerLat || nc.longitude !== centerLon)) {
+                centerLat = nc.latitude;
+                centerLon = nc.longitude;
+                if (zoneCircle) zoneCircle.setLatLng([centerLat, centerLon]);
+                if (map) map.panTo([centerLat, centerLon]);
+            }
+
+            const newRadius = nc?.radius;
+            if (newRadius && zoneCircle && newRadius !== centerRadius) {
+                centerRadius = newRadius;
+                zoneCircle.setRadius(centerRadius);
+                zoneCircle.setTooltipContent(`Area Pantau Diagonal (Radius ${centerRadius}m)`);
+            }
+        }
+
         // Respons counts
         const rw = detail.respons_warga;
         if (rw) {
@@ -348,23 +592,37 @@ document.addEventListener('DOMContentLoaded', () => {
             live.setText(document.getElementById('respBantuanCount'), rw.butuh_bantuan);
             live.setText(document.getElementById('respBelumCount'), rw.belum_merespons);
 
+            // Update real-time markers on map
+            updateWargaMarkers(rw.list_semua || []);
+
             // List bantuan
             const listEl = document.getElementById('respBantuanList');
             if (listEl) {
                 if (rw.list_bantuan && rw.list_bantuan.length > 0) {
                     let html = '';
                     rw.list_bantuan.forEach(w => {
-                        html += `<div class="flex items-center justify-between p-2.5 rounded-xl bg-gray-50 border border-brand-border/50">
+                        const zonaClass = w.dalam_zona ? 'text-blue-600 font-medium' : 'text-amber-600 font-medium';
+                        const mapBtn = (w.latitude && w.longitude)
+                            ? `<button type="button" onclick="focusWargaOnMap('${w.id}', ${w.latitude}, ${w.longitude})" class="text-[10px] font-semibold text-brand-info hover:underline flex items-center gap-1">Buka di peta</button>`
+                            : '';
+                        const telBtn = (w.no_telepon && w.no_telepon !== '-')
+                            ? `<a href="tel:${escapeHtml(w.no_telepon)}" class="px-2.5 py-1 rounded-lg border border-brand-border text-[10px] font-semibold text-brand-text hover:bg-gray-100 transition">Hubungi</a>`
+                            : '';
+
+                        html += `<div class="flex items-center justify-between p-2.5 rounded-xl bg-red-50/50 border border-red-100 hover:border-red-200 transition">
                             <div class="flex items-center gap-3">
                                 <span class="w-2.5 h-2.5 rounded-full bg-red-500 shrink-0"></span>
                                 <div>
-                                    <p class="text-xs font-semibold text-brand-text">${escapeHtml(w.nama)}</p>
-                                    <p class="text-[10px] text-brand-muted">Lapor ${w.waktu || '-'} · akurasi ±${w.akurasi_meter || '?'} m</p>
+                                    <div class="flex items-center gap-2">
+                                        <p class="text-xs font-bold text-brand-text">${escapeHtml(w.nama)}</p>
+                                        <span class="text-[10px] font-mono text-gray-500">Rumah ${escapeHtml(w.nomor_rumah || '-')}</span>
+                                    </div>
+                                    <p class="text-[10px] text-brand-muted">Lapor ${escapeHtml(w.waktu || '-')} · <span class="${zonaClass}">${escapeHtml(w.zona_label || '-')}</span></p>
                                 </div>
                             </div>
                             <div class="flex items-center gap-2">
-                                <button class="text-[10px] font-semibold text-brand-info hover:underline">Buka di peta</button>
-                                <button class="px-3 py-1 rounded-lg border border-brand-border text-[10px] font-semibold text-brand-text hover:bg-gray-100 transition">Hubungi</button>
+                                ${mapBtn}
+                                ${telBtn}
                             </div>
                         </div>`;
                     });
@@ -437,8 +695,9 @@ document.addEventListener('DOMContentLoaded', () => {
         live.setBadge(cells[5].firstElementChild, item.keparahan_label || (item.jenis === 'gangguan_lokal' ? 'Gangguan lokal' : '-'), kepCls);
 
         // Respons warga
-        const rw = item.respons_warga;
-        live.setText(cells[6], rw ? rw.text : (item.jenis === 'gangguan_lokal' ? 'Tidak ada notifikasi' : '-'));
+        const isGangguan = item.jenis === 'gangguan_lokal' || item.jenis === 'gangguan' || item.konsensus_key === 'tidak';
+        const rw = isGangguan ? null : item.respons_warga;
+        live.setText(cells[6], isGangguan ? 'Tidak ada notifikasi' : (rw ? rw.text : '-'));
 
         // Highlight selected
         if (parseInt(item.id) === selectedDeteksiId) {
@@ -447,6 +706,13 @@ document.addEventListener('DOMContentLoaded', () => {
             row.classList.remove('bg-blue-50/40');
         }
     };
+
+    // ═══ Initialize Leaflet Map on Page Load ═══
+    initMap();
+    const initialResponsSemua = @json($deteksiDetail['respons_warga']['list_semua'] ?? []);
+    if (initialResponsSemua.length > 0) {
+        updateWargaMarkers(initialResponsSemua);
+    }
 
     // ═══ Live Polling ═══
     const dataUrl = (() => {
@@ -458,8 +724,15 @@ document.addEventListener('DOMContentLoaded', () => {
 
     live.poll(dataUrl, result => {
         live.syncRows(body, result.items || [], makeRow, updateRow, 'Belum ada data deteksi', 7);
-        if (result.detail) updateDetailPanel(result.detail);
+        if (result.detail && !selectedDeteksiId) updateDetailPanel(result.detail);
     }, currentPage);
+
+    // Polling detail berkala agar status dan marker warga terbaru selalu ter-update secara real-time
+    setInterval(() => {
+        if (!document.hidden && selectedDeteksiId) {
+            fetchDetail(selectedDeteksiId);
+        }
+    }, 3000);
 
 })();
 });
